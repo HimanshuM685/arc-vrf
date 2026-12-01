@@ -1,7 +1,6 @@
 'use client'
 import { arcVRFCoordinatorAbi } from '@arc-vrf/sdk'
 import { useQuery } from '@tanstack/react-query'
-import Link from 'next/link'
 import { concatHex, decodeFunctionData, encodePacked, keccak256, numberToHex, type Hex } from 'viem'
 import { useChains, usePublicClient } from 'wagmi'
 import { Addr, Badge, Fields, NotDeployed, PageHead, Panel } from '@/components/ui'
@@ -12,9 +11,9 @@ import { useDeployment, useLogs } from '@/lib/hooks'
 const b32 = (x: bigint) => numberToHex(x, { size: 32 })
 
 /** One request: who asked, the answer, and every step of how its number was made. Shared by the dashboard
- * (/requests/<id>) and the explorer (/request/<id>); `txHref` links transactions to the explorer's own
- * view, otherwise they go to the Arc explorer. */
-export function RequestDetail({ raw, txHref }: { raw: string; txHref?: (hash: Hex) => string }) {
+ * (/requests/<id>) and the explorer (/request/<id>). Transactions link to the Arc explorer: our own /tx
+ * view would only send the visitor straight back to this request. */
+export function RequestDetail({ raw }: { raw: string }) {
   const { chainId, deployment: d } = useDeployment()
   const chain = useChains().find((c) => c.id === chainId)
   const explorer = chain?.blockExplorers?.default.url
@@ -65,11 +64,7 @@ export function RequestDetail({ raw, txHref }: { raw: string; txHref?: (hash: He
   const txLink = (h: Hex) => explorerTx(explorer, h)
   const txCell = (h: Hex) => (
     <span key="t" className="flex flex-wrap items-center gap-x-3">
-      {txHref ? (
-        <Link className="hex text-accent underline-offset-4 hover:underline" href={txHref(h)}>{short(h)}</Link>
-      ) : (
-        <span className="hex">{short(h)}</span>
-      )}
+      <span className="hex">{short(h)}</span>
       {txLink(h) && (
         <a className="text-xs text-muted underline-offset-4 hover:text-ink hover:underline" href={txLink(h)} target="_blank" rel="noreferrer">
           Arc explorer ↗
@@ -88,7 +83,9 @@ export function RequestDetail({ raw, txHref }: { raw: string; txHref?: (hash: He
           <Fields
             rows={[
               ['Consumer', <Addr key="s" value={req.args.sender} explorer={explorer} />],
-              ['Subscription', <Link key="sub" href={`/subscriptions/${req.args.subId}`} className="hex text-accent underline-offset-4 hover:underline">{short(req.args.subId, 8, 6)}</Link>],
+              // Plain <a>: on the explorer host /subscriptions redirects to the main domain, which a client-side
+              // (RSC) navigation can't follow across origins.
+              ['Subscription', <a key="sub" href={`/subscriptions/${req.args.subId}`} className="hex text-accent underline-offset-4 hover:underline">{short(req.args.subId, 8, 6)}</a>],
               ['Words', String(req.args.numWords)],
               ['Callback gas', req.args.callbackGasLimit!.toLocaleString('en')],
               ['Confirmations', String(req.args.minimumRequestConfirmations)],

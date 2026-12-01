@@ -2,10 +2,12 @@
 import { useRouter } from 'next/navigation'
 import { useState } from 'react'
 import { parseLookup } from '@/lib/format'
+import { useExplorerHref } from './data'
 
 /** One search box for request IDs and transaction hashes. `compact`: the slim bar above detail pages. */
 export function ExplorerSearch({ compact = false }: { compact?: boolean }) {
   const router = useRouter()
+  const href = useExplorerHref()
   const [value, setValue] = useState('')
   const [error, setError] = useState('')
   const form = (
@@ -15,7 +17,7 @@ export function ExplorerSearch({ compact = false }: { compact?: boolean }) {
         e.preventDefault()
         const r = parseLookup(value)
         if ('error' in r) return setError(r.error)
-        router.push(r.kind === 'tx' ? `/tx/${r.hash}` : `/request/${r.id}`)
+        router.push(href(r.kind === 'tx' ? `/tx/${r.hash}` : `/request/${r.id}`))
       }}
     >
       <label className="relative block">

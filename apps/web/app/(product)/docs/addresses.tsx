@@ -1,13 +1,13 @@
 'use client'
 import { chains, deployments, type Deployment } from '@arc-vrf/sdk'
-import { useState } from 'react'
+import { useCopy } from '@/components/ui'
 import { explorerAddress } from '@/lib/format'
 
 // Local anvil deployments only make sense while developing.
 const showLocal = process.env.NODE_ENV === 'development'
 
 function Row({ label, hint, value, explorer }: { label: string; hint: string; value: string; explorer?: string }) {
-  const [copied, setCopied] = useState(false)
+  const [copied, copy] = useCopy(value, 1_500)
   const href = value.length === 42 ? explorerAddress(explorer, value) : undefined
   return (
     <li className="grid gap-x-6 gap-y-1 border-b border-rule py-4 sm:grid-cols-[11rem_1fr]">
@@ -21,12 +21,7 @@ function Row({ label, hint, value, explorer }: { label: string; hint: string; va
           <button
             type="button"
             className="min-h-10 cursor-pointer text-accent underline-offset-4 hover:underline"
-            onClick={() => {
-              navigator.clipboard?.writeText(value).then(() => {
-                setCopied(true)
-                setTimeout(() => setCopied(false), 1500)
-              })
-            }}
+            onClick={copy}
           >
             {copied ? 'Copied' : 'Copy'}
           </button>

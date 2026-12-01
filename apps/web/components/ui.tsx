@@ -1,10 +1,28 @@
 'use client'
 // Dashboard building blocks. Only the product area uses these; the landing page uses components/primitives.tsx.
 import { ConnectButton } from '@rainbow-me/rainbowkit'
-import type { ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useAccount } from 'wagmi'
 import type { TxState } from '@/lib/hooks'
 import { explorerAddress, explorerTx, short } from '@/lib/format'
+
+/** Copy to clipboard: `done` is true for a moment after a successful copy. A refused copy (no permission,
+ * insecure context) just leaves it false. */
+export function useCopy(value: string, ms = 1_200) {
+  const [done, setDone] = useState(false)
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  useEffect(() => () => clearTimeout(timer.current), [])
+  const copy = () =>
+    navigator.clipboard?.writeText(value).then(
+      () => {
+        setDone(true)
+        clearTimeout(timer.current)
+        timer.current = setTimeout(() => setDone(false), ms)
+      },
+      () => setDone(false),
+    )
+  return [done, copy] as const
+}
 
 export function PageHead({ title, children }: { title: string; children?: ReactNode }) {
   return (

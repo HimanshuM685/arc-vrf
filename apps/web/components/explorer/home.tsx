@@ -1,8 +1,10 @@
 'use client'
 import Link from 'next/link'
 import { useMemo, useState, type ReactNode } from 'react'
+import { useChains } from 'wagmi'
+import { Badge, NotDeployed, useCopy } from '@/components/ui'
 import { short, usdc } from '@/lib/format'
-import { ago, logTime, useChainPulse, useFrozen, useNow, useVrfLogs } from './data'
+import { ago, logTime, useChainPulse, useExplorerHref, useFrozen, useNow, useVrfLogs } from './data'
 import { ExplorerSearch } from './search'
 
 const DAY = 86_400
@@ -11,8 +13,10 @@ export function ExplorerHome() {
   const vrf = useVrfLogs()
   const { requested, fulfilled } = vrf
   const pulse = useChainPulse()
+  const { est } = pulse
   const now = useNow()
-  const failed = requested.isError || fulfilled.isError
+  const chain = useChains().find((c) => c.id === vrf.chainId)
+  const failed = requested.isError || fulfilled.isError || pulse.isError
 
   const stats = useMemo(() => {
     const req = requested.data
@@ -22,8 +26,8 @@ export function ExplorerHome() {
     const waits = ful
       .map((f) => {
         const r = asked.get(f.args.requestId)
-        const a = r && logTime(r, pulse)
-        const b = logTime(f, pulse)
+        const a = r && logTime(r, est)
+        const b = logTime(f, est)
         return a !== undefined && b !== undefined ? b - a : undefined
       })
       .filter((x): x is number => x !== undefined)
@@ -37,7 +41,15 @@ export function ExplorerHome() {
       medianWait: waits.length ? waits[Math.floor(waits.length / 2)]! : undefined,
       avgFee: ful.length ? fees / BigInt(ful.length) : undefined,
     }
-  }, [requested.data, fulfilled.data, pulse])
+  }, [requested.data, fulfilled.data, est])
+
+  // Chart waits until every request has a time, instead of drawing a fake 0 while block times load.
+  const times = useMemo(() => {
+    const t = requested.data?.map((l) => logTime(l, est))
+    return t?.every((x) => x !== undefined) ? (t as number[]) : undefined
+  }, [requested.data, est])
+
+  if (!vrf.d) return <NotDeployed chainName={chain?.name} />
 
   return (
     <div className="space-y-8">
@@ -60,7 +72,7 @@ export function ExplorerHome() {
       <section aria-label="Network stats" className="grid gap-4 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
         <div className="grid grid-cols-2 gap-3 sm:gap-4">
           <Stat icon={<IconCube />} label="Latest block" value={pulse.blockNumber?.toLocaleString('en')} />
-          <Stat icon={<IconClock />} label="Avg block time" value={pulse.avgSec !== undefined ? `${pulse.avgSec.toFixed(2)}s` : undefined} />
+          <Stat icon={<IconClock />} label="Avg block time" value={est?.avgSec !== undefined ? `${est.avgSec.toFixed(2)}s` : undefined} />
           <Stat icon={<IconDice />} label="Total requests" value={stats?.total.toLocaleString('en')} />
           <Stat
             icon={<IconCheck />}
@@ -71,7 +83,7 @@ export function ExplorerHome() {
           <Stat icon={<IconBolt />} label="Median answer time" value={stats?.medianWait !== undefined ? seconds(stats.medianWait) : stats ? '–' : undefined} />
           <Stat icon={<IconCoin />} label="Avg fee per request" value={stats?.avgFee !== undefined ? `${usdc(stats.avgFee, 4)} USDC` : stats ? '–' : undefined} />
         </div>
-        <DailyChart times={requested.data?.map((l) => logTime(l, pulse))} now={now} />
+        <DailyChart times={times} now={now} />
       </section>
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.7fr)]">
@@ -100,19 +112,20 @@ function Stat({ icon, label, value, note }: { icon: ReactNode; label: string; va
 }
 
 /** Requests per UTC day for the last 14 days, as an area chart with a tooltip per day. */
-function DailyChart({ times, now }: { times?: (number | undefined)[]; now: number }) {
+function DailyChart({ times, now }: { times?: number[]; now?: number }) {
   const [active, setActive] = useState<number>()
+  // Day buckets only change once a day; `now` ticks every few seconds. Before mount (now undefined) the
+  // buckets are a placeholder: the skeleton shows and labels are hidden, so hydration matches.
+  const today = Math.floor((now ?? 0) / DAY)
   const days = useMemo(() => {
-    const today = Math.floor(now / DAY)
     const counts = Array.from({ length: 14 }, (_, i) => ({ day: today - 13 + i, count: 0 }))
     for (const t of times ?? []) {
-      const i = t === undefined ? -1 : Math.floor(t / DAY) - (today - 13)
+      const i = Math.floor(t / DAY) - (today - 13)
       if (i >= 0 && i < 14) counts[i]!.count++
     }
     return counts
-    // Day buckets only change once a day; `now` ticks every few seconds.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [times, Math.floor(now / DAY)])
+  }, [times, today])
+  const ready = times && now !== undefined
 
   const W = 560
   const H = 150
@@ -141,7 +154,7 @@ function DailyChart({ times, now }: { times?: (number | undefined)[]; now: numbe
         <p className="text-xs text-muted">last 14 days</p>
       </div>
       <p className="mt-1 font-mono text-3xl font-semibold tabular-nums text-ink">
-        {times ? (active === undefined ? total : days[active]!.count).toLocaleString('en') : <span className="explorer-skeleton inline-block h-8 w-16 align-middle" aria-label="Loading" />}
+        {ready ? (active === undefined ? total : days[active]!.count).toLocaleString('en') : <span className="explorer-skeleton inline-block h-8 w-16 align-middle" aria-label="Loading" />}
       </p>
       <p className="text-xs text-muted">{active === undefined ? 'in the last 14 days' : `on ${label(days[active]!.day)} (UTC)`}</p>
       <svg
@@ -181,8 +194,8 @@ function DailyChart({ times, now }: { times?: (number | undefined)[]; now: numbe
         ))}
       </svg>
       <div className="mt-1 flex justify-between text-[0.7rem] text-muted">
-        <span>{label(days[0]!.day)}</span>
-        <span>{label(days[days.length - 1]!.day)}</span>
+        <span>{ready && label(days[0]!.day)}</span>
+        <span>{ready && label(days[days.length - 1]!.day)}</span>
       </div>
     </div>
   )
@@ -229,10 +242,11 @@ function Empty({ loading, children }: { loading: boolean; children: ReactNode })
   )
 }
 
-type Shared = { vrf: ReturnType<typeof useVrfLogs>; pulse: ReturnType<typeof useChainPulse>; now: number }
+type Shared = { vrf: ReturnType<typeof useVrfLogs>; pulse: ReturnType<typeof useChainPulse>; now?: number }
 
-function LatestRequests({ vrf: { requested, fulfilled }, pulse, now }: Shared) {
-  const { visible, fresh, reveal } = useFrozen(requested.data)
+function LatestRequests({ vrf: { chainId, d, requested, fulfilled }, pulse, now }: Shared) {
+  const href = useExplorerHref()
+  const { visible, fresh, reveal } = useFrozen(requested.data, `${chainId}:${d?.coordinator}`)
   const answered = new Map(fulfilled.data?.map((f) => [f.args.requestId, f.args.success]))
   const rows = [...(visible ?? [])].reverse().slice(0, 8)
   return (
@@ -246,12 +260,12 @@ function LatestRequests({ vrf: { requested, fulfilled }, pulse, now }: Shared) {
             return (
               <li key={`${l.transactionHash}-${l.logIndex}`} className="border-t border-rule px-4 py-3.5 first:border-t-0">
                 <div className="flex items-center justify-between gap-3">
-                  <Link href={`/request/${l.args.requestId}`} className="flex min-w-0 items-center gap-2 font-mono text-sm text-accent hover:underline">
+                  <Link href={href(`/request/${l.args.requestId}`)} className="flex min-w-0 items-center gap-2 font-mono text-sm text-accent hover:underline">
                     <span className={`size-2 shrink-0 rounded-full ${ok === undefined ? 'bg-waiting' : ok ? 'bg-verified' : 'bg-fault'}`} aria-hidden="true" />
                     <span className="truncate">{short(l.args.requestId, 8, 6)}</span>
                     <span className="sr-only">{ok === undefined ? 'waiting' : ok ? 'delivered' : 'callback reverted'}</span>
                   </Link>
-                  <span className="shrink-0 text-xs text-muted">{ago(logTime(l, pulse), now)}</span>
+                  <span className="shrink-0 text-xs text-muted">{ago(logTime(l, pulse.est), now)}</span>
                 </div>
                 <dl className="mt-1.5 grid grid-cols-[4.5rem_minmax(0,1fr)] gap-y-0.5 text-xs">
                   <dt className="text-muted">Consumer</dt>
@@ -268,8 +282,9 @@ function LatestRequests({ vrf: { requested, fulfilled }, pulse, now }: Shared) {
   )
 }
 
-function LatestFulfilments({ vrf: { fulfilled }, pulse, now }: Shared) {
-  const { visible, fresh, reveal } = useFrozen(fulfilled.data)
+function LatestFulfilments({ vrf: { chainId, d, fulfilled }, pulse, now }: Shared) {
+  const href = useExplorerHref()
+  const { visible, fresh, reveal } = useFrozen(fulfilled.data, `${chainId}:${d?.coordinator}`)
   const rows = [...(visible ?? [])].reverse().slice(0, 8)
   return (
     <ListShell title="Latest fulfilments" live={!!fulfilled.data} fresh={fresh} onReveal={reveal}>
@@ -281,18 +296,14 @@ function LatestFulfilments({ vrf: { fulfilled }, pulse, now }: Shared) {
             <li key={`${l.transactionHash}-${l.logIndex}`} className="grid gap-x-6 gap-y-2 border-t border-rule px-4 py-3.5 first:border-t-0 sm:grid-cols-[minmax(0,1fr)_auto]">
               <div className="min-w-0 space-y-1.5">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span
-                    className={`rounded-md px-2 py-0.5 text-xs font-medium ${l.args.success ? 'bg-verified/15 text-verified' : 'bg-fault/15 text-fault'}`}
-                  >
-                    {l.args.success ? 'Delivered' : 'Callback reverted'}
-                  </span>
-                  <span className="text-xs text-muted">{ago(logTime(l, pulse), now)}</span>
+                  <Badge tone={l.args.success ? 'verified' : 'fault'}>{l.args.success ? 'Delivered' : 'Callback reverted'}</Badge>
+                  <span className="text-xs text-muted">{ago(logTime(l, pulse.est), now)}</span>
                 </div>
                 <div className="flex min-w-0 items-center gap-1.5 font-mono text-sm">
                   <svg className="size-3.5 shrink-0 text-muted" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                     <path d="M2 5h10l-3-3M14 11H4l3 3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
                   </svg>
-                  <Link href={`/tx/${l.transactionHash}`} className="truncate text-accent hover:underline">
+                  <Link href={href(`/tx/${l.transactionHash}`)} className="truncate text-accent hover:underline">
                     {short(l.transactionHash, 14, 6)}
                   </Link>
                   <Copy value={l.transactionHash} />
@@ -301,7 +312,7 @@ function LatestFulfilments({ vrf: { fulfilled }, pulse, now }: Shared) {
               <dl className="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-y-0.5 text-xs sm:min-w-56">
                 <dt className="text-muted">Request</dt>
                 <dd className="truncate font-mono">
-                  <Link href={`/request/${l.args.requestId}`} className="text-accent hover:underline">
+                  <Link href={href(`/request/${l.args.requestId}`)} className="text-accent hover:underline">
                     {short(l.args.requestId, 6, 4)}
                   </Link>
                 </dd>
@@ -317,18 +328,13 @@ function LatestFulfilments({ vrf: { fulfilled }, pulse, now }: Shared) {
 }
 
 function Copy({ value }: { value: string }) {
-  const [done, setDone] = useState(false)
+  const [done, copy] = useCopy(value)
   return (
     <button
       type="button"
       aria-label={done ? 'Copied' : 'Copy'}
       title={done ? 'Copied' : 'Copy'}
-      onClick={() =>
-        navigator.clipboard?.writeText(value).then(() => {
-          setDone(true)
-          setTimeout(() => setDone(false), 1_200)
-        })
-      }
+      onClick={copy}
       className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted transition-colors hover:bg-accent-soft hover:text-ink"
     >
       {done ? (

@@ -408,3 +408,24 @@ test('archive: chunks older than historyBlocks go only to the full-history RPCs'
   assert.ok(asked.filter((a) => a.from < 70_000).every((a) => a.url === 'old'), 'pruned range never asks the fresh RPCs')
   assert.ok(asked.some((a) => a.url === 'fresh'), 'recent blocks still use the fresh RPCs')
 })
+
+test('store: a restart reuses the saved index and only reads new blocks', async () => {
+  const chain = fakeChain({ head: 50_000, logs: [{ address: COORD, topics: [T_REQ], block: 5 }, { address: COORD, topics: [T_REQ], block: 49_990 }] })
+  let disk: string | undefined
+  const store = { load: () => disk, save: (d: string) => void (disk = d) }
+  const first = createRpcProxy({ upstream: 'u', allowed: [COORD], startBlock: 0, store, fetch: chain.fetch, now: () => 0 })
+  assert.equal((await logsOf(first, { address: COORD, fromBlock: '0x0' })).length, 2)
+  assert.ok(disk, 'saved after the sync')
+
+  chain.chain.head = 50_100
+  chain.seen.length = 0
+  const again = createRpcProxy({ upstream: 'u', allowed: [COORD], startBlock: 0, store, fetch: chain.fetch, now: () => 0 })
+  assert.deepEqual((await logsOf(again, { address: COORD, fromBlock: '0x0' })).map((l) => Number(l.blockNumber)), [5, 49_990])
+  assert.equal(chain.seen.filter((m) => m === 'eth_getLogs').length, 1, 'only the tail since the save')
+
+  // A different deployment ignores the saved index.
+  chain.seen.length = 0
+  const other = createRpcProxy({ upstream: 'u', allowed: [COORD], startBlock: 1, store, fetch: chain.fetch, now: () => 0 })
+  await logsOf(other, { address: COORD, fromBlock: '0x0' })
+  assert.ok(chain.seen.filter((m) => m === 'eth_getLogs').length > 1, 'rebuilt from its own start block')
+})

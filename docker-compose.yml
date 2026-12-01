@@ -15,6 +15,9 @@ services:
       args:
         NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID: ${NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID:-}
     image: arc-vrf:latest
+    volumes:
+      # Saved log index: a restart or `make update` reads only new blocks, not the whole history.
+      - web-data:/app/data
     ports:
       # Empty WEB_BIND publishes on every interface, IPv4 and IPv6.
       - "${WEB_BIND:+${WEB_BIND}:}${WEB_PORT:-3000}:3000"
@@ -55,3 +58,6 @@ services:
       timeout: 5s
       start_period: 30s
     logging: *logging
+
+volumes:
+  web-data:

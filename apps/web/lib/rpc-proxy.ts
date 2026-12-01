@@ -42,6 +42,7 @@ const CHUNK = 10_000n
 const UPSTREAM_REST_MS = 30_000
 /** Pause between reads to the full-history RPCs (Circle, QuickNode), which rate limit bursts. */
 const ARCHIVE_GAP_MS = 1_000
+const ARCHIVE_RETRY_MS = 20_000
 /** Per RPC request: a hung RPC must fail over, not block the shared index sync. */
 const UPSTREAM_TIMEOUT_MS = 10_000
 /** Lookups where null may only mean "this RPC pruned it" (publicnode and Blockdaemon keep ~2.5 days). */
@@ -147,8 +148,13 @@ export function createRpcProxy(o: {
   /** RPCs that keep full history: chunks older than `historyBlocks` go only to these, instead of first
    * asking the RPCs that pruned them. */
   archive?: readonly string[]
-  /** Pause between archive reads; they rate limit back-to-back calls. Retries after a rate limit wait 2x, 4x… */
+  /** Pause between archive reads. They allow about a dozen quick calls, then refuse for a minute or more,
+   * so a rate-limited read waits `archiveRetryMs` (then 2x, 4x) and retries the same chunk. */
   archiveGapMs?: number
+  archiveRetryMs?: number
+  /** Keeps the settled part of the index across restarts (settled logs never change), so a restart reads
+   * only the blocks since the last save instead of the whole history again. */
+  store?: { load(): string | undefined; save(data: string): void }
   fetch?: typeof fetch
   now?: () => number
   maxEntries?: number
@@ -236,6 +242,24 @@ export function createRpcProxy(o: {
   let lastError: unknown
   let syncing: Promise<void> | undefined
 
+  // Saved index: reused only for the same deployment (start block and contracts).
+  const storeKey = JSON.stringify({ startBlock: o.startBlock, addresses: [...addresses].sort() })
+  let savedTo = settledTo
+  try {
+    const saved = JSON.parse(o.store?.load() ?? 'null') as { key: string; settledTo: string; logs: RawLog[] } | null
+    if (saved?.key === storeKey) {
+      settledTo = savedTo = BigInt(saved.settledTo)
+      settledLogs.push(...saved.logs)
+    }
+  } catch {} // unreadable or old format: rebuild
+  const save = () => {
+    if (!o.store || settledTo === savedTo) return
+    try {
+      o.store.save(JSON.stringify({ key: storeKey, settledTo: settledTo.toString(), logs: settledLogs }))
+      savedTo = settledTo
+    } catch {} // a read-only disk only costs the faster restart
+  }
+
   const logsFilter = (from: bigint, to: bigint) => ({ method: 'eth_getLogs', params: [{ address: addresses, fromBlock: hex(from), toBlock: hex(to) }] })
   /** Logs for each [from, to] range, in one batch with an eth_blockNumber from the same RPC. Failover can
    * land on an RPC other than the one that gave `h`; if that one is behind, it may answer [] for blocks it
@@ -253,14 +277,15 @@ export function createRpcProxy(o: {
   /** Old chunks from the full-history RPCs, paced, retrying the same chunk after a rate limit: the backfill
    * keeps its place instead of failing the whole sync. */
   const pause = (ms: number) => new Promise((r) => setTimeout(r, ms))
-  async function readArchive(ranges: [bigint, bigint][], settled: bigint): Promise<RawLog[][]> {
-    const gap = o.archiveGapMs ?? ARCHIVE_GAP_MS
+  async function readArchive(ranges: [bigint, bigint][]): Promise<RawLog[][]> {
     for (let i = 0; ; i++) {
-      await pause(gap * 2 ** i)
+      await pause(i === 0 ? (o.archiveGapMs ?? ARCHIVE_GAP_MS) : (o.archiveRetryMs ?? ARCHIVE_RETRY_MS) * 2 ** (i - 1))
       try {
-        return await readLogs(ranges, settled, o.archive)
+        // No head check: these blocks are far behind every node's head, and it would double the calls.
+        const replies = await sendUpstream(ranges.map(([f, t]) => logsFilter(f, t)), true, undefined, o.archive)
+        return replies.map((r) => r.result as RawLog[])
       } catch (e) {
-        if (i >= 4 || !(e instanceof UpstreamError && e.status === 429)) throw e
+        if (i >= 3 || !(e instanceof UpstreamError && e.status === 429)) throw e
       }
     }
   }
@@ -290,7 +315,7 @@ export function createRpcProxy(o: {
             settledTo + 1n + BigInt(i) * CHUNK,
             settledTo + BigInt(i + 1) * CHUNK,
           ])
-          const logs = old && o.archive?.length ? await readArchive(ranges, settled) : await readLogs(ranges, settled)
+          const logs = old && o.archive?.length ? await readArchive(ranges) : await readLogs(ranges, settled)
           for (const l of logs) settledLogs.push(...l)
           settledTo += BigInt(ranges.length) * CHUNK
         }
@@ -317,6 +342,7 @@ export function createRpcProxy(o: {
         lastError = e
         if (head === undefined) throw e
       } finally {
+        save() // also after a failed sync: keeps the backfill progress made so far
         lastSync = now()
         syncing = undefined
       }

@@ -13,3 +13,4 @@ contracts/broadcast
 node/dist
 contracts/deployments/31337.json
 graphify-out
+.data/

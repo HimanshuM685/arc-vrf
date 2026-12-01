@@ -22,6 +22,9 @@ ENV NODE_ENV=production PORT=3000 HOSTNAME=0.0.0.0
 COPY --from=build --chown=node:node /repo/apps/web/.next/standalone ./
 COPY --from=build --chown=node:node /repo/apps/web/.next/static ./apps/web/.next/static
 COPY --from=build --chown=node:node /repo/node/dist/vrf-node.mjs ./vrf-node.mjs
+# The dashboard's saved log index (a volume in docker-compose.yml), so a restart doesn't re-read history.
+RUN mkdir -p /app/data && chown node:node /app/data
+ENV INDEX_DIR=/app/data
 USER node
 EXPOSE 3000
 CMD ["node", "apps/web/server.js"]

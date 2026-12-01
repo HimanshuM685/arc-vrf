@@ -40,8 +40,12 @@ const SETTLED_BLOCKS = 64n
 const CHUNK = 10_000n
 /** How long an RPC that failed or rate limited is tried last. */
 const UPSTREAM_REST_MS = 30_000
+/** Pause between reads to the full-history RPCs (Circle, QuickNode), which rate limit bursts. */
+const ARCHIVE_GAP_MS = 1_000
 /** Per RPC request: a hung RPC must fail over, not block the shared index sync. */
 const UPSTREAM_TIMEOUT_MS = 10_000
+/** Lookups where null may only mean "this RPC pruned it" (publicnode and Blockdaemon keep ~2.5 days). */
+const LOOKUP_METHODS = new Set(['eth_getTransactionReceipt', 'eth_getTransactionByHash'])
 /** After the upstream refused our log range (Free tier: 10 blocks), wait this long before trying again. */
 const RANGE_REFUSED_MS = 60_000
 
@@ -140,6 +144,11 @@ export function createRpcProxy(o: {
   /** The first RPCs keep logs this far back from head; older chunks are read one per request (the
    * full-history RPCs further down the list rate limit batches). */
   historyBlocks?: bigint
+  /** RPCs that keep full history: chunks older than `historyBlocks` go only to these, instead of first
+   * asking the RPCs that pruned them. */
+  archive?: readonly string[]
+  /** Pause between archive reads; they rate limit back-to-back calls. Retries after a rate limit wait 2x, 4x… */
+  archiveGapMs?: number
   fetch?: typeof fetch
   now?: () => number
   maxEntries?: number
@@ -166,9 +175,10 @@ export function createRpcProxy(o: {
     calls: { method: string; params: unknown[] }[],
     strict = false,
     accept?: (replies: RpcReply[]) => boolean,
+    urls: readonly string[] = upstreams,
   ): Promise<RpcReply[]> {
     const t = now()
-    const order = [...upstreams].sort((a, b) => Number((restUntil.get(a) ?? 0) > t) - Number((restUntil.get(b) ?? 0) > t))
+    const order = [...urls].sort((a, b) => Number((restUntil.get(a) ?? 0) > t) - Number((restUntil.get(b) ?? 0) > t))
     const errors: unknown[] = []
     for (const u of order) {
       try {
@@ -231,13 +241,28 @@ export function createRpcProxy(o: {
    * land on an RPC other than the one that gave `h`; if that one is behind, it may answer [] for blocks it
    * hasn't seen, and those would be settled for good. So its own head must cover every range it answers
    * (up to `settled`: newer logs are re-read every sync anyway). */
-  async function readLogs(ranges: [bigint, bigint][], settled: bigint): Promise<RawLog[][]> {
+  async function readLogs(ranges: [bigint, bigint][], settled: bigint, urls?: readonly string[]): Promise<RawLog[][]> {
     const need = ranges.reduce((m, [, to]) => (to > m ? to : m), 0n)
     const replies = await sendUpstream([...ranges.map(([f, t]) => logsFilter(f, t)), { method: 'eth_blockNumber', params: [] }], true, (r) => {
       const theirs = BigInt(r[r.length - 1]!.result as string)
       return theirs >= (need < settled ? need : settled)
-    })
+    }, urls)
     return replies.slice(0, -1).map((r) => r.result as RawLog[])
+  }
+
+  /** Old chunks from the full-history RPCs, paced, retrying the same chunk after a rate limit: the backfill
+   * keeps its place instead of failing the whole sync. */
+  const pause = (ms: number) => new Promise((r) => setTimeout(r, ms))
+  async function readArchive(ranges: [bigint, bigint][], settled: bigint): Promise<RawLog[][]> {
+    const gap = o.archiveGapMs ?? ARCHIVE_GAP_MS
+    for (let i = 0; ; i++) {
+      await pause(gap * 2 ** i)
+      try {
+        return await readLogs(ranges, settled, o.archive)
+      } catch (e) {
+        if (i >= 4 || !(e instanceof UpstreamError && e.status === 429)) throw e
+      }
+    }
   }
 
   /** Brings the index up to head, at most once per `minGapMs`. Concurrent callers share one sync. A
@@ -259,12 +284,14 @@ export function createRpcProxy(o: {
         // never skips a failed range.
         while (settled - settledTo >= CHUNK) {
           const n = (settled - settledTo) / CHUNK
-          const max = settledTo + CHUNK <= pruned ? 1n : BigInt(MAX_BATCH - 1)
+          const old = settledTo + CHUNK <= pruned
+          const max = old ? 1n : BigInt(MAX_BATCH - 1)
           const ranges = Array.from({ length: Number(n < max ? n : max) }, (_, i): [bigint, bigint] => [
             settledTo + 1n + BigInt(i) * CHUNK,
             settledTo + BigInt(i + 1) * CHUNK,
           ])
-          for (const logs of await readLogs(ranges, settled)) settledLogs.push(...logs)
+          const logs = old && o.archive?.length ? await readArchive(ranges, settled) : await readLogs(ranges, settled)
+          for (const l of logs) settledLogs.push(...l)
           settledTo += BigInt(ranges.length) * CHUNK
         }
         if (h - settledTo > CHUNK) {
@@ -359,6 +386,16 @@ export function createRpcProxy(o: {
     if (misses.length) {
       try {
         const replies = await sendUpstream(misses)
+        // A pruned RPC answers null for an old transaction or receipt: ask the others before believing it.
+        await Promise.all(
+          misses.map(async (m, i) => {
+            if (!LOOKUP_METHODS.has(m.method) || replies[i]!.result !== null) return
+            for (const u of upstreams.slice(1)) {
+              const [r] = await sendTo(u, [m]).catch(() => [undefined])
+              if (r && !r.error && r.result !== null) return void (replies[i] = r)
+            }
+          }),
+        )
         misses.forEach((m, i) => {
           store(m.key, m.method, replies[i]!)
           m.resolve(replies[i]!)
@@ -371,11 +408,13 @@ export function createRpcProxy(o: {
   }
 
   /** Handles a parsed JSON-RPC body: one call or a batch. Throws UpstreamError when every RPC fails. */
-  return async function handle(body: unknown): Promise<RpcReply | RpcReply[]> {
+  async function handle(body: unknown): Promise<RpcReply | RpcReply[]> {
     if (Array.isArray(body)) {
       if (body.length === 0 || body.length > MAX_BATCH) return fail(null, -32600, `Batches must hold 1 to ${MAX_BATCH} calls`)
       return handleMany(body as RpcCall[])
     }
     return (await handleMany([body as RpcCall]))[0]!
   }
+  /** Builds the log index now (e.g. at server start), so the first visitor doesn't wait for it. */
+  return Object.assign(handle, { warm: () => (addresses.length ? sync().catch(() => {}) : Promise.resolve()) })
 }

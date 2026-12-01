@@ -10,11 +10,11 @@ import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { homedir } from 'node:os'
 import { arcVRFCoordinatorAbi, arcVRFWrapperAbi, diceDirectAbi, hiLoGameAbi } from '@arc-vrf/sdk'
-import { createPublicClient, formatUnits, http, parseEventLogs, type Account, type Address, type Hex } from 'viem'
+import { createPublicClient, createTestClient, formatUnits, http, parseEventLogs, type Account, type Address, type Hex } from 'viem'
 import { mnemonicToAccount } from 'viem/accounts'
-import { arcFees, connect, log } from '../src/chain.ts'
+import { arcFees, connect, defaultWsUrl, log } from '../src/chain.ts'
 import { artifact, deploy } from '../src/deploy.ts'
-import { runOracle } from '../src/oracle.ts'
+import { SCAN_LAG, runOracle, type NodeStatus } from '../src/oracle.ts'
 import { publicKey } from '../src/proof.ts'
 
 const RPC = 'http://127.0.0.1:8545'
@@ -49,24 +49,28 @@ async function waitForRpc() {
   throw new Error('anvil did not start')
 }
 
-/** A local RPC in front of anvil that refuses every eth_getLogs and forwards everything else. */
+/** A local RPC in front of anvil that answers every eth_getLogs with an error and forwards everything
+ * else (batches too, with anvil's own HTTP status). */
 async function logsBreakingProxy(): Promise<string> {
+  type Call = { id: unknown; method: string }
+  const broken = (c: Call) => ({ jsonrpc: '2.0', id: c.id, error: { code: -32000, message: 'e2e: eth_getLogs is broken' } })
   const server = createServer(async (req, res) => {
-    let body = ''
-    for await (const chunk of req) body += chunk
-    const calls = JSON.parse(body) as { id: unknown; method: string } | { id: unknown; method: string }[]
-    const broken = (c: { id: unknown; method: string }) => c.method === 'eth_getLogs'
-    const anyBroken = Array.isArray(calls) ? calls.some(broken) : broken(calls)
-    const reply = anyBroken
-      ? JSON.stringify(
-          (Array.isArray(calls) ? calls : [calls]).map((c) => ({ jsonrpc: '2.0', id: c.id, error: { code: -32000, message: 'e2e: eth_getLogs is broken' } })),
-        )
-      : await (await fetch(RPC, { method: 'POST', headers: { 'content-type': 'application/json' }, body })).text()
-    res.writeHead(200, { 'content-type': 'application/json' })
-    res.end(Array.isArray(calls) || !anyBroken ? reply : JSON.stringify(JSON.parse(reply)[0]))
+    try {
+      let body = ''
+      for await (const chunk of req) body += chunk
+      const calls = JSON.parse(body) as Call | Call[]
+      const up = await fetch(RPC, { method: 'POST', headers: { 'content-type': 'application/json' }, body })
+      if (!up.ok) return void res.writeHead(up.status).end(await up.text())
+      const replies = (await up.json()) as { id: unknown } | { id: unknown }[]
+      const byId = new Map((Array.isArray(calls) ? calls : [calls]).map((c) => [c.id, c]))
+      const fix = (r: { id: unknown }) => (byId.get(r.id)?.method === 'eth_getLogs' ? broken(byId.get(r.id)!) : r)
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(Array.isArray(replies) ? replies.map(fix) : fix(replies)))
+    } catch (e) {
+      res.writeHead(502).end(String(e))
+    }
   })
   // Past SCAN_LAG blocks, so the scan can't treat the refusals as "range too new" and must really fail.
-  await fetch(RPC, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'anvil_mine', params: ['0x1e'] }) })
+  await createTestClient({ mode: 'anvil', transport: http(RPC) }).mine({ blocks: Number(SCAN_LAG) + 10 })
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
   server.unref()
   log('E2E_BREAK_LOGS: the node scans through a proxy that fails every eth_getLogs')
@@ -105,9 +109,12 @@ try {
   await import('../../packages/sdk/scripts/gen.ts')
   const s = await deploySamples(d, deployer)
 
+  const breakLogs = !!process.env.E2E_BREAK_LOGS
+  const status: NodeStatus = { pending: 0 }
   void runOracle({
-    rpcUrl: process.env.E2E_BREAK_LOGS ? await logsBreakingProxy() : RPC,
-    wsUrl: process.env.RPC_WS_URL || (process.env.E2E_BREAK_LOGS ? RPC.replace(/^http/, 'ws') : undefined),
+    rpcUrl: breakLogs ? await logsBreakingProxy() : RPC,
+    wsUrl: process.env.RPC_WS_URL || (breakLogs ? defaultWsUrl(RPC) : undefined),
+    status,
     pollMs: Number(process.env.POLL_MS) || undefined, // POLL_MS=30000 shows the WS push answering alone
     coordinator: d.coordinator,
     provingKey: VRF_SK,
@@ -115,6 +122,11 @@ try {
     startBlock: BigInt(d.deployBlock),
     signal: stop.signal,
   })
+
+  // Requests sent before the subscription is live are only found by the scan, which E2E_BREAK_LOGS
+  // breaks on purpose: wait for it (a dead RPC_WS_URL never subscribes; then the scan is the test).
+  for (let i = 0; i < 100 && status.websocket !== 'subscribed'; i++) await new Promise((r) => setTimeout(r, 100))
+  if (breakLogs && status.websocket !== 'subscribed') throw new Error('E2E_BREAK_LOGS: the WebSocket never subscribed')
 
   const player = acct(2)
   const { chain, publicClient, walletClient } = await connect(RPC, player)
@@ -145,6 +157,8 @@ try {
   if (!(wSubAfter < wSubBefore)) throw new Error('wrapper subscription was not charged')
   log(`HiLo subscription charged ${formatUnits(subBefore - subAfter, 18)} USDC`)
   log(`wrapper subscription charged ${formatUnits(wSubBefore - wSubAfter, 18)} USDC`)
+  // The point of E2E_BREAK_LOGS: answers arrived although every scan failed.
+  if (breakLogs && !status.lastError?.includes('eth_getLogs')) throw new Error(`E2E_BREAK_LOGS: the scan never failed (lastError: ${status.lastError})`)
   log('E2E PASS')
   clearTimeout(timeout)
   if (process.env.KEEP) {

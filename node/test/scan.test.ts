@@ -1,7 +1,8 @@
 import { RpcRequestError } from 'viem'
 import { describe, expect, it } from 'vitest'
 import { blockRangeLimit, errMsg } from '../src/chain.ts'
-import { SCAN_LAG, isOld, readNearHead } from '../src/oracle.ts'
+import { HttpRequestError, ContractFunctionRevertedError, BaseError } from 'viem'
+import { SCAN_LAG, isOld, isRpcTrouble, napper, readNearHead } from '../src/oracle.ts'
 
 describe('errMsg', () => {
   it('keeps the provider message on one line and masks the URL', () => {
@@ -71,5 +72,33 @@ describe('isOld', () => {
     expect(isOld(700_000n, 1_000_000n, 300_000n)).toBe(false) // exactly at the edge: main RPCs still have it
     expect(isOld(900_000n, 1_000_000n, 300_000n)).toBe(false)
     expect(isOld(0n, 1_000_000n, undefined)).toBe(false) // no archive configured
+  })
+})
+
+describe('napper', () => {
+  it('a wake cuts the current nap short', async () => {
+    const t = napper()
+    const p = t.nap(10_000)
+    t.wake()
+    await p // resolves now, not in 10 s
+  })
+  it('a wake while busy cuts the next nap instead of being lost', async () => {
+    const t = napper()
+    t.wake()
+    const at = Date.now()
+    await t.nap(10_000)
+    expect(Date.now() - at).toBeLessThan(100)
+    // ...only once
+    const p = Promise.race([t.nap(50).then(() => 'slept'), new Promise((r) => setTimeout(() => r('timeout'), 500))])
+    expect(await p).toBe('slept')
+  })
+})
+
+describe('isRpcTrouble', () => {
+  it('RPC down or rate limiting backs off the loop; a revert is about the request', () => {
+    expect(isRpcTrouble(new HttpRequestError({ url: 'http://x', details: 'fetch failed' }))).toBe(true)
+    expect(isRpcTrouble(new Error('429 Too Many Requests'))).toBe(true)
+    expect(isRpcTrouble(new BaseError('wrapped', { cause: new HttpRequestError({ url: 'http://x' }) }))).toBe(true)
+    expect(isRpcTrouble(new ContractFunctionRevertedError({ abi: [], functionName: 'fulfillRandomWords', message: 'InsufficientBalance' }))).toBe(false)
   })
 })

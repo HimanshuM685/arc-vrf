@@ -105,6 +105,7 @@ function serveHealth(port: number, s: NodeStatus, staleMs: number) {
         lastFulfilAt: s.lastFulfilAt ? new Date(s.lastFulfilAt).toISOString() : null,
         balanceUsdc: s.balanceWei !== undefined ? (Number(s.balanceWei) / 1e18).toString() : null,
         lastError: s.lastError ?? null,
+        websocket: s.websocket ?? null,
       }),
     )
   })

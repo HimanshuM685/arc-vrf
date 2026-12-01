@@ -382,3 +382,29 @@ test('logs from an RPC that is behind the head are never settled', async () => {
   t = 6_000
   assert.deepEqual((await logsOf(p, { address: COORD, fromBlock: '0x0' })).map((l) => Number(l.blockNumber)), [900])
 })
+
+test('a null receipt from a pruned RPC is asked of the others', async () => {
+  const fetch = (async (url: string, init: { body: string }) => {
+    const calls = JSON.parse(init.body) as { id: number; method: string }[]
+    return Response.json(calls.map((c) => ({ jsonrpc: '2.0', id: c.id, result: url === 'archive' ? { status: '0x1' } : null })))
+  }) as unknown as typeof globalThis.fetch
+  const p = createRpcProxy({ upstream: ['pruned', 'archive'], allowed: [COORD], startBlock: 0, fetch, now: () => 0 })
+  const r = (await p({ id: 1, method: 'eth_getTransactionReceipt', params: ['0x' + 'ab'.repeat(32)] })) as RpcReply
+  assert.deepEqual(r.result, { status: '0x1' })
+  const n = (await p({ id: 2, method: 'eth_getTransactionByHash', params: ['0x' + 'cd'.repeat(32)] })) as RpcReply
+  assert.equal(n.id, 2)
+})
+
+test('archive: chunks older than historyBlocks go only to the full-history RPCs', async () => {
+  const chain = fakeChain({ head: 100_000, logs: [{ address: COORD, topics: [T_REQ], block: 5 }, { address: COORD, topics: [T_REQ], block: 95_000 }] })
+  const asked: { url: string; from: number }[] = []
+  const fetch = ((url: string, init: { body: string }) => {
+    for (const c of JSON.parse(init.body) as { method: string; params: { fromBlock: string }[] }[])
+      if (c.method === 'eth_getLogs') asked.push({ url, from: Number(c.params[0]!.fromBlock) })
+    return chain.fetch(url, init as RequestInit)
+  }) as unknown as typeof globalThis.fetch
+  const p = createRpcProxy({ upstream: ['fresh'], archive: ['old'], allowed: [COORD], startBlock: 0, historyBlocks: 30_000n, archiveGapMs: 0, fetch, now: () => 0 })
+  assert.deepEqual((await logsOf(p, { address: COORD, fromBlock: '0x0' })).map((l) => Number(l.blockNumber)), [5, 95_000])
+  assert.ok(asked.filter((a) => a.from < 70_000).every((a) => a.url === 'old'), 'pruned range never asks the fresh RPCs')
+  assert.ok(asked.some((a) => a.url === 'fresh'), 'recent blocks still use the fresh RPCs')
+})

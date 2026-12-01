@@ -76,7 +76,7 @@ Expected:
 
 ```
 {"web":"ok"}
-{"node":"ok","lastPollAt":"…","head":"…","pending":0,"lastFulfilAt":null,"balanceUsdc":"1","lastError":null}
+{"node":"ok","lastPollAt":"…","head":"…","pending":0,"lastFulfilAt":null,"balanceUsdc":"1","lastError":null,"websocket":"subscribed"}
 ```
 
 `make health` is the node check: `"node":"ok"` means it is watching the chain. `lastPollAt` moves on every successful safety scan (and the faster scans while a request is waiting), so it can be up to ~30 s old (`POLL_MS`); the node is reported `stale` after 90 s (three missed scans). Run it again after a minute; if `lastPollAt` hasn't moved, check `make logs`. The dashboard's “Live” badge next to **Network** on `/dashboard` only shows that your browser reaches a public RPC, not that the node works.
@@ -91,6 +91,19 @@ caddy reverse-proxy --from vrf.example.com --to "127.0.0.1:${WEB_PORT:-3000}"
 ```
 
 Or any load balancer, nginx or Cloudflare Tunnel in front of port `WEB_PORT`. Point uptime monitors at `https://vrf.example.com/api/health`.
+
+### Explorer subdomain
+
+The same web container also serves a public request explorer on `explorer.<your domain>`: `/` is the request lookup, `/request/<id>` a request, `/tx/<hash>` the request a transaction made or answered. Any other transaction links to the normal Arc explorer. Dashboard pages on that host redirect to the main domain. No new container or setting: the app reads the `Host` header, so the proxy must pass it through.
+
+With host nginx and Let's Encrypt, point the subdomain's DNS at the server, then use [`deploy/nginx/explorer.arcvrf.007575.xyz.conf`](../deploy/nginx/explorer.arcvrf.007575.xyz.conf). Edit `server_name` and the port (`WEB_PORT`) for another domain.
+
+```bash
+sudo cp deploy/nginx/explorer.arcvrf.007575.xyz.conf /etc/nginx/sites-available/
+sudo ln -s /etc/nginx/sites-available/explorer.arcvrf.007575.xyz.conf /etc/nginx/sites-enabled/
+sudo nginx -t && sudo systemctl reload nginx
+sudo certbot --nginx -d explorer.arcvrf.007575.xyz
+```
 
 When the proxy runs on the same host, set `WEB_BIND=127.0.0.1` in `.env` and run `make up`. Otherwise plain HTTP on `WEB_PORT` stays reachable from the internet, and a host firewall such as ufw does not block it: Docker opens published ports itself.
 
@@ -159,7 +172,7 @@ No RPC account or key. Both services use Arc's public RPCs from `packages/sdk/sr
 publicnode and Blockdaemon prune logs older than about 2.5 days and answer "pruned history unavailable"; Circle and QuickNode keep full history. So the node reads ranges older than ~300,000 blocks straight from Circle and QuickNode (`ARC_TESTNET_FULL_HISTORY_RPCS`), and the dashboard fails over to them: the node's startup scan and the dashboard's request history both go back to the deployment block. A node that was down for days picks up every unanswered request on restart. The node's startup backfill from the deployment block takes about 20 seconds on testnet. A backfill of a minute or more logs its progress (`backfilling: block … (N%)`, then `backfill done`), and `make health` stays `ok` while it runs, because each chunk read counts as progress. If a call hangs instead, the `safety scan failing` alert names the step it is stuck in.
 
 - **Node:** every call goes to the first RPC and fails over to the next on any error (viem `fallback`). Requests arrive by WebSocket `eth_subscribe` on the first of the chain's WebSocket URLs; a dropped socket is resubscribed with backoff on the next one. A safety scan every `POLL_MS` (eth_blockNumber + eth_getLogs from the last scanned block, at most 10,000 blocks per call, which every listed RPC but dRPC serves; if the RPC that answers allows less, the node uses its limit for 10 minutes) catches anything the socket missed; meanwhile requests take up to `POLL_MS` to be noticed.
-- **Dashboard:** browsers call the web app's `/api/rpc/<chainId>`, which forwards to the same list, failing over in order. An RPC that is down, times out (10 seconds), or rate limits is tried last for 30 seconds; one that only can't answer a particular request (a range it won't serve, a backend behind the chain) is skipped for that request alone. The proxy only allows read methods, only `eth_call`/`eth_getLogs` against this deployment's contracts, and batches of at most 50. It keeps every log of the deployment's contracts in memory and answers all eth_getLogs calls from that index. The RPCs see at most one eth_blockNumber and one eth_getLogs every 5 seconds, and only while someone is using the dashboard; after a restart the index rebuilds from the deployment block: the last ~300,000 blocks in batched round trips, older ones one 10,000-block read per request from the full-history RPCs. eth_blockNumber is cached for 1 second, so wallets see receipts promptly. Other reads are shared between visitors and cached for 5 seconds.
+- **Dashboard:** browsers call the web app's `/api/rpc/<chainId>`, which forwards to the same list, failing over in order. An RPC that is down, times out (10 seconds), or rate limits is tried last for 30 seconds; one that only can't answer a particular request (a range it won't serve, a backend behind the chain) is skipped for that request alone. The proxy only allows read methods, only `eth_call`/`eth_getLogs` against this deployment's contracts, and batches of at most 50. It keeps every log of the deployment's contracts in memory and answers all eth_getLogs calls from that index. The RPCs see at most one eth_blockNumber and one eth_getLogs every 5 seconds, and only while someone is using the dashboard; the index is built when the web server starts, from the deployment block: the last ~300,000 blocks in batched round trips, older ones one 10,000-block read at a time, straight from the full-history RPCs (Circle, QuickNode), about a second apart because they rate limit bursts. A rate-limited read waits and retries in place. On testnet that takes under a minute after a restart, before most visitors arrive. eth_blockNumber is cached for 1 second, so wallets see receipts promptly. Other reads are shared between visitors and cached for 5 seconds.
 - If every RPC fails or rate limits at once, the node backs off and retries, and the dashboard shows "Couldn't reach the Arc RPC. Retrying…".
 
 ### Rotating the proving key

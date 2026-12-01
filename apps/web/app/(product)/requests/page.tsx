@@ -28,25 +28,28 @@ function TraceRequest() {
         className="flex flex-col gap-4"
         onSubmit={(e) => {
           e.preventDefault()
+          const v = value.trim()
+          // A 32-byte hex value is usually a transaction hash; /tx falls back to it as a request ID.
+          if (/^0x[0-9a-fA-F]{64}$/.test(v)) return router.push(`/tx/${v}`)
           let id: bigint
           try {
-            id = BigInt(value.trim())
+            id = BigInt(v)
           } catch {
-            return setError('Enter a request ID: a decimal number or 0x hex.')
+            return setError('Enter a request ID (decimal or 0x hex) or a transaction hash.')
           }
           if (id < 0n) return setError('Request IDs are never negative.')
           router.push(`/requests/${id}`)
         }}
       >
         <Input
-          label="Request ID"
-          placeholder="Decimal or 0x hex"
+          label="Request ID or transaction hash"
+          placeholder="Decimal, 0x hex, or 0x… tx hash"
           value={value}
           onChange={(e) => {
             setValue(e.target.value)
             setError('')
           }}
-          hint="From your contract’s RandomWordsRequested event, or the explorer."
+          hint="The request ID from your contract’s RandomWordsRequested event, or the hash of the transaction that made or answered it."
         />
         <div>
           <Button type="submit" disabled={!value.trim()}>

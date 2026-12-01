@@ -4,7 +4,20 @@
 // Stateless idempotency: a request is pending iff s_requestCommitments(requestId) != 0,
 // so restarts (with a backfill START_BLOCK) never double-fulfil.
 import { arcVRFCoordinatorAbi } from '@arc-vrf/sdk'
-import { createPublicClient, formatUnits, type Account, type Address, type Hex, type PublicClient } from 'viem'
+import {
+  BaseError,
+  HttpRequestError,
+  TimeoutError,
+  createPublicClient,
+  decodeEventLog,
+  encodeEventTopics,
+  formatUnits,
+  hexToBigInt,
+  type Account,
+  type Address,
+  type Hex,
+  type PublicClient,
+} from 'viem'
 import { alert, resetAlert } from './alert.ts'
 import { arcFees, blockRangeLimit, connect, rpcTransport, defaultWsUrl, errMsg, isRateLimited, log, wsClient } from './chain.ts'
 import { finalSeed, generateProof, keyHashOf, publicKey } from './proof.ts'
@@ -17,7 +30,7 @@ export type OracleOptions = {
   provingKey: bigint // VRF secret key: proves only, never signs transactions
   txAccount: Account // pays gas for fulfilments
   startBlock?: bigint
-  pollMs?: number // safety scan interval; WS events wake the loop immediately
+  pollMs?: number // safety scan interval; requests from the WebSocket are answered without waiting for it
   /** Full-history RPC(s) for log ranges older than `historyBlocks` below head, which the main RPCs prune. */
   archiveRpcUrl?: string
   historyBlocks?: bigint
@@ -35,6 +48,8 @@ export type NodeStatus = {
   lastFulfilAt?: number
   balanceWei?: bigint
   lastError?: string
+  /** The WebSocket subscription: 'subscribed' once eth_subscribe is acknowledged, 'down' while resubscribing. */
+  websocket?: 'subscribed' | 'down'
 }
 
 type Pending = {
@@ -94,16 +109,12 @@ export async function runOracle(o: OracleOptions) {
     return v
   }
 
-  // The loop naps between scans; a WS event (or abort) cuts the nap short.
-  let wake = () => {}
-  const nap = (ms: number) =>
-    new Promise<void>((r) => {
-      const t = setTimeout(r, ms)
-      wake = () => {
-        clearTimeout(t)
-        r()
-      }
-    })
+  // Two loops, each napping on its own timer: the scan (cut short to cover a WebSocket gap, or on abort)
+  // and fulfilment (cut short by every new request, or on abort).
+  const scanTimer = napper()
+  const fulfilTimer = napper()
+  // Requests this node answered itself (bounded): a scan that reaches their block later doesn't re-add them.
+  const answered = new Set<bigint>()
 
   const status = o.status
   let lastOkPoll = Date.now() // last scan progress (a finished scan or one chunk of a backfill)
@@ -132,44 +143,63 @@ export async function runOracle(o: OracleOptions) {
   let unwatch = () => {}
   let rewatch: ReturnType<typeof setTimeout> | undefined
   let wsFails = 0
+  const topics = encodeEventTopics({ abi: arcVRFCoordinatorAbi, eventName: 'RandomWordsRequested', args: { keyHash } })
   const watch = () => {
     const since = Date.now()
-    unwatch = ws.watchContractEvent({
-      address: o.coordinator,
-      abi: arcVRFCoordinatorAbi,
-      eventName: 'RandomWordsRequested',
-      args: { keyHash },
-      onLogs: (logs) => {
-        // Not lastPollAt: health must reflect the HTTP scan, which fulfilment also depends on.
-        for (const l of logs) add(l)
-        wsFails = 0
-        wake()
-      },
-      onError: (e) => {
-        if (o.signal?.aborted || rewatch) return
-        unwatch()
-        if (Date.now() - since > 60_000) wsFails = 0 // a long-lived socket dropped: retry fast
-        const ms = backoffMs(wsFails++)
-        const failed = wsUrls[wsIdx]!
-        wsIdx = (wsIdx + 1) % wsUrls.length
-        log(`websocket ${hostOf(failed)} error, resubscribing on ${hostOf(wsUrls[wsIdx]!)} in ${ms / 1000}s (scanning every ${pollMs / 1000}s meanwhile): ${errMsg(e)}`)
-        rewatch = setTimeout(() => {
-          rewatch = undefined
-          if (wsUrls.length > 1) {
-            void closeWs(ws)
-            ws = wsClient(wsUrls[wsIdx]!)
+    let active = true
+    const onError = (e: unknown) => {
+      if (o.signal?.aborted || rewatch || !active) return
+      active = false
+      unwatch()
+      if (status) status.websocket = 'down'
+      if (Date.now() - since > 60_000) wsFails = 0 // a long-lived socket dropped: retry fast
+      const ms = backoffMs(wsFails++)
+      const failed = wsUrls[wsIdx]!
+      wsIdx = (wsIdx + 1) % wsUrls.length
+      log(`websocket ${hostOf(failed)} error, resubscribing on ${hostOf(wsUrls[wsIdx]!)} in ${ms / 1000}s (scanning every ${pollMs / 1000}s meanwhile): ${errMsg(e)}`)
+      rewatch = setTimeout(() => {
+        rewatch = undefined
+        if (wsUrls.length > 1) {
+          void closeWs(ws)
+          ws = wsClient(wsUrls[wsIdx]!)
+        }
+        watch()
+        scanTimer.wake() // scan once to cover the gap while the socket was down
+      }, ms)
+    }
+    // eth_subscribe directly (not watchContractEvent): its acknowledgement is when the push is live.
+    ws.transport
+      .subscribe({
+        params: ['logs', { address: o.coordinator, topics }],
+        onData: (d: { result?: { data: Hex; topics: [Hex, ...Hex[]]; blockNumber: Hex | null; blockHash: Hex | null } }) => {
+          const l = d.result
+          if (!active || !l) return
+          try {
+            const ev = decodeEventLog({ abi: arcVRFCoordinatorAbi, eventName: 'RandomWordsRequested', data: l.data, topics: l.topics })
+            add({ args: ev.args, blockNumber: l.blockNumber ? hexToBigInt(l.blockNumber) : null, blockHash: l.blockHash })
+            wsFails = 0
+          } catch (e) {
+            log(`websocket: undecodable log skipped (the scan will read it): ${errMsg(e)}`)
           }
-          watch()
-          wake() // scan once to cover the gap while the socket was down
-        }, ms)
-      },
-    })
+        },
+        onError,
+      })
+      .then(
+        (sub) => {
+          if (!active || o.signal?.aborted) return void sub.unsubscribe().catch(() => {})
+          unwatch = () => void sub.unsubscribe().catch(() => {})
+          if (status) status.websocket = 'subscribed'
+        },
+        onError,
+      )
   }
   watch()
   o.signal?.addEventListener('abort', () => {
     clearInterval(watchdog)
-    wake()
+    scanTimer.wake()
+    fulfilTimer.wake()
   })
+  const fulfilment = fulfilLoop()
 
   const readLogs = (fromBlock: bigint, toBlock: bigint, client: PublicClient = publicClient) =>
     client.getContractEvents({
@@ -182,16 +212,13 @@ export async function runOracle(o: OracleOptions) {
     })
   let scanFails = 0
 
-  let lastHead: bigint | undefined // newest eth_blockNumber from the HTTP RPCs (fulfilment's confirmation check)
-
   while (!o.signal?.aborted) {
     step = 'eth_blockNumber'
     try {
       const head = await publicClient.getBlockNumber()
-      lastHead = head
       const scanStart = { at: Date.now(), from }
       let lastProgressLog = Date.now()
-      while (from <= head) {
+      while (from <= head && !o.signal?.aborted) {
         if (range < fullRange && Date.now() >= rangeResetAt) range = fullRange
         const old = archive && isOld(from + fullRange - 1n, head, o.historyBlocks)
         // Old chunks: full range from the archive RPCs, which serve it (a shrink is about the main list).
@@ -209,12 +236,9 @@ export async function runOracle(o: OracleOptions) {
           log(`backfilling: block ${from} of ${head} (${Number(((from - scanStart.from) * 100n) / (head - scanStart.from + 1n))}%)`)
         }
         if (r.to < to) break // the newest blocks wait for the next scan
-        // Answer what the WebSocket already delivered without waiting for a long backfill to finish.
-        if (pending.size) await fulfilReady()
       }
       if (Date.now() - scanStart.at >= 60_000) log(`backfill done: ${from - scanStart.from} blocks in ${Math.round((Date.now() - scanStart.at) / 1000)}s`)
 
-      // Stamp the poll before fulfilments: a slow fulfil batch must not look like an outage.
       lastOkPoll = Date.now()
       scanFails = 0
       if (status) {
@@ -257,49 +281,61 @@ export async function runOracle(o: OracleOptions) {
       if (status) status.lastError = msg
       log(`poll error: ${msg}`)
     }
-    // Fulfil whether or not the scan succeeded: requests from the WebSocket must not wait on eth_getLogs.
-    if (pending.size && !o.signal?.aborted) await fulfilReady()
-    if (status) status.pending = pending.size
-    // Nap until the next scan, but come back within ~1 s for a request waiting on confirmations
-    // or a retry whose backoff ends sooner. Never 0: a persistent error must not spin.
-    // After a failed scan, retry in 2 s, 4 s, 8 s… so a short RPC blip clears before the watchdog fires.
-    let napMs = scanFails ? Math.min(pollMs, 1_000 * 2 ** Math.min(scanFails, 6)) : pollMs
-    for (const r of pending.values()) napMs = Math.min(napMs, Math.max(1_000, r.nextTryAt - Date.now()))
-    if (!o.signal?.aborted) await nap(napMs)
+    // Nap until the next scan. After a failed scan, retry in 2 s, 4 s, 8 s… so a short RPC blip
+    // clears before the watchdog fires. Fulfilment runs on its own loop and never waits for this.
+    const napMs = scanFails ? Math.min(pollMs, 1_000 * 2 ** Math.min(scanFails, 6)) : pollMs
+    if (!o.signal?.aborted) await scanTimer.nap(napMs)
   }
   clearInterval(watchdog)
   clearTimeout(rewatch)
   unwatch()
+  fulfilTimer.wake()
+  await fulfilment
   await closeWs(ws)
 
-  /** Answers every pending request that is confirmed and not backing off. Failures stay per request
-   * (backoff + alert), never failing the scan. A request newer than the last known head refreshes it
-   * first: a backfill's head is from when it started. */
-  async function fulfilReady() {
-    const notYet = (r: Pending) => lastHead === undefined || lastHead < r.blockNumber + BigInt(r.confirmations)
-    if ([...pending.values()].some(notYet)) {
-      try {
-        lastHead = await publicClient.getBlockNumber()
-      } catch {
-        // keep the old head; the scan reports RPC trouble
+  /** Fulfilment, apart from the scan: woken by every new request (WebSocket or scan) and by retry and
+   * confirmation timers, with its own eth_blockNumber, so a slow, failing or long scan never delays an
+   * answer. RPC trouble (down, timing out, rate limiting) backs off the whole loop and leaves the requests'
+   * own retry state alone: an outage is one alert from the watchdog, not one per request. */
+  async function fulfilLoop() {
+    let rpcFails = 0
+    while (!o.signal?.aborted) {
+      let napMs = 60_000 // nothing pending: sleep until a request arrives
+      if (pending.size) {
+        try {
+          const head = await publicClient.getBlockNumber()
+          for (const r of [...pending.values()]) {
+            if (o.signal?.aborted) break
+            if (head < r.blockNumber + BigInt(r.confirmations) || Date.now() < r.nextTryAt) continue
+            try {
+              await fulfil(r)
+            } catch (e) {
+              if (isRpcTrouble(e)) throw e
+              r.attempts++
+              r.nextTryAt = Date.now() + backoffMs(r.attempts)
+              const msg = errMsg(e)
+              log(`fulfil ${short(r.requestId)} failed (attempt ${r.attempts}, retrying in ${backoffMs(r.attempts) / 1000}s): ${msg}`)
+              if (r.attempts === 5) void alert(`request-${r.requestId}`, `request ${r.requestId} still failing after 5 attempts (still retrying): ${msg}`)
+            }
+          }
+          rpcFails = 0
+          // Next: a retry whose backoff ends, or ~1 s for a request waiting on confirmations (Arc: ~0.5 s blocks).
+          napMs = 60_000
+          for (const r of pending.values()) napMs = Math.min(napMs, Math.max(1_000, r.nextTryAt - Date.now()))
+        } catch (e) {
+          rpcFails++
+          napMs = backoffMs(rpcFails)
+          log(`fulfilment paused, RPC trouble (retrying in ${napMs / 1000}s): ${errMsg(e)}`)
+        }
       }
-    }
-    for (const r of [...pending.values()]) {
-      if (notYet(r) || Date.now() < r.nextTryAt) continue
-      await fulfil(r).catch((e) => {
-        r.attempts++
-        r.nextTryAt = Date.now() + backoffMs(r.attempts)
-        const msg = errMsg(e)
-        log(`fulfil ${short(r.requestId)} failed (attempt ${r.attempts}, retrying in ${backoffMs(r.attempts) / 1000}s): ${msg}`)
-        if (r.attempts === 5) void alert(`request-${r.requestId}`, `request ${r.requestId} still failing after 5 attempts (still retrying): ${msg}`)
-      })
+      if (!o.signal?.aborted) await fulfilTimer.nap(napMs)
     }
   }
 
   // From the WS push or the scan. Already-pending requests keep their retry state.
   function add(l: { args: RequestArgs; blockNumber: bigint | null; blockHash: Hex | null }) {
     const a = l.args
-    if (l.blockNumber === null || l.blockHash === null || pending.has(a.requestId!)) return
+    if (l.blockNumber === null || l.blockHash === null || pending.has(a.requestId!) || answered.has(a.requestId!)) return
     pending.set(a.requestId!, {
       requestId: a.requestId!,
       preSeed: a.preSeed!,
@@ -315,6 +351,8 @@ export async function runOracle(o: OracleOptions) {
       nextTryAt: 0,
     })
     log(`request ${short(a.requestId!)} from ${a.sender} (sub ${short(a.subId!)}, ${a.numWords} words)`)
+    if (status) status.pending = pending.size
+    fulfilTimer.wake()
   }
 
   async function fulfil(r: Pending) {
@@ -350,6 +388,9 @@ export async function runOracle(o: OracleOptions) {
     const receipt = await publicClient.waitForTransactionReceipt({ hash })
     if (receipt.status !== 'success') throw new Error(`fulfil tx ${hash} reverted`)
     forget(r.requestId)
+    // Only what we answered ourselves: a zero commitment read from a lagging RPC must stay re-checkable.
+    answered.add(r.requestId)
+    if (answered.size > 10_000) answered.delete(answered.values().next().value!)
     if (status) status.lastFulfilAt = Date.now()
     log(`fulfilled ${short(r.requestId)} in block ${receipt.blockNumber} (gas ${receipt.gasUsed}) tx ${hash}`)
   }
@@ -358,8 +399,31 @@ export async function runOracle(o: OracleOptions) {
   function forget(id: bigint) {
     pending.delete(id)
     resetAlert(`request-${id}`)
+    if (status) status.pending = pending.size
   }
 }
+
+/** A loop's nap that `wake()` cuts short; a wake while the loop is busy cuts its next nap instead. */
+export const napper = () => {
+  let cut: (() => void) | undefined
+  let woken = false // a wake while the loop is busy cuts its next nap instead of being lost
+  const nap = (ms: number) =>
+    new Promise<void>((r) => {
+      if (woken) return (woken = false), r()
+      const t = setTimeout(done, ms)
+      function done() {
+        clearTimeout(t)
+        cut = undefined
+        r()
+      }
+      cut = done
+    })
+  return { nap, wake: () => (cut ? cut() : (woken = true)) }
+}
+
+/** The RPC itself is in trouble (down, timing out, rate limiting), not this request: back off, don't count it. */
+export const isRpcTrouble = (e: unknown) =>
+  isRateLimited(e) || (e instanceof BaseError && !!e.walk((x) => x instanceof HttpRequestError || x instanceof TimeoutError))
 
 /** True when a chunk ending at `to` is older than the main RPCs keep logs (`history` blocks below head). */
 export const isOld = (to: bigint, head: bigint, history: bigint | undefined) => history !== undefined && to < head - history

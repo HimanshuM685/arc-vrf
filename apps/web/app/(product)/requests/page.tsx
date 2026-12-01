@@ -3,6 +3,7 @@ import { useRouter } from 'next/navigation'
 import { useState } from 'react'
 import { RecentFulfilments } from '@/components/network-status'
 import { Button, Input, PageHead, Panel } from '@/components/ui'
+import { parseLookup } from '@/lib/format'
 
 export default function RequestsPage() {
   return (
@@ -28,17 +29,9 @@ function TraceRequest() {
         className="flex flex-col gap-4"
         onSubmit={(e) => {
           e.preventDefault()
-          const v = value.trim()
-          // A 32-byte hex value is usually a transaction hash; /tx falls back to it as a request ID.
-          if (/^0x[0-9a-fA-F]{64}$/.test(v)) return router.push(`/tx/${v}`)
-          let id: bigint
-          try {
-            id = BigInt(v)
-          } catch {
-            return setError('Enter a request ID (decimal or 0x hex) or a transaction hash.')
-          }
-          if (id < 0n) return setError('Request IDs are never negative.')
-          router.push(`/requests/${id}`)
+          const r = parseLookup(value)
+          if ('error' in r) return setError(r.error)
+          router.push(r.kind === 'tx' ? `/tx/${r.hash}` : `/requests/${r.id}`)
         }}
       >
         <Input

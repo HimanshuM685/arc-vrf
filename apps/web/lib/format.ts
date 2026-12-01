@@ -27,3 +27,16 @@ export function explorerAddress(base: string | undefined, addr: string) {
 }
 
 export const REPO = 'https://github.com/HimanshuM685/arc-vrf'
+
+/** What a search box value points at: a 32-byte hex value is usually a transaction hash (the tx view falls
+ * back to it as a request ID), anything else that parses as a non-negative integer is a request ID. */
+export function parseLookup(value: string): { kind: 'tx'; hash: string } | { kind: 'request'; id: bigint } | { error: string } {
+  const v = value.trim()
+  if (/^0x[0-9a-fA-F]{64}$/.test(v)) return { kind: 'tx', hash: v }
+  try {
+    const id = BigInt(v)
+    return id < 0n ? { error: 'Request IDs are never negative.' } : { kind: 'request', id }
+  } catch {
+    return { error: 'Enter a request ID (decimal or 0x hex) or a transaction hash.' }
+  }
+}

@@ -24,8 +24,14 @@ const config: NextConfig = {
     })),
   ],
   rewrites: async () => ({
-    // Explorer host: its home page is the request lookup.
-    beforeFiles: [{ source: '/', has: explorerHost, destination: '/requests' }],
+    // Explorer host: its own pages (app/(explorer)/explorer), without the dashboard shell.
+    beforeFiles: [
+      ['/', '/explorer'],
+      ['/requests', '/explorer'],
+      ['/request/:id', '/explorer/request/:id'],
+      ['/requests/:id', '/explorer/request/:id'],
+      ['/tx/:hash', '/explorer/tx/:hash'],
+    ].map(([source, destination]) => ({ source: source!, has: explorerHost, destination: destination! })),
     // Short link on every host: /request/<id>.
     afterFiles: [{ source: '/request/:id', destination: '/requests/:id' }],
     fallback: [],

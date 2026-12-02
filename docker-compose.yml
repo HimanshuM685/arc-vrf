@@ -1,14 +1,16 @@
 # Arc VRF production stack: `make up` (or `docker compose up -d --build`).
 # Values come from .env next to this file. Only the variables listed per service enter that
 # container: the website never sees a signing key, and DEPLOYER_KEY never enters either container.
-# Both use Arc's public RPCs, hard-coded in packages/sdk/src/chains.ts, with failover: no RPC settings.
+# Both use Arc's public RPCs, hard-coded in packages/sdk/src/chains.ts, with failover. RPC_URL and
+# RPC_WS_URL optionally override the node's list (see .env.example).
 
 x-logging: &logging
   driver: json-file
   options: { max-size: "10m", max-file: "3" }
 
 services:
-  # Public dashboard. Stateless: to scale, run more copies behind your load balancer.
+  # Public dashboard and explorer. Holds no keys. Keeps its log index in the web-data volume, so one copy
+  # per host; to scale, run more copies on other hosts behind your load balancer (docs/DEPLOYMENT.md#scaling).
   web:
     build:
       context: .

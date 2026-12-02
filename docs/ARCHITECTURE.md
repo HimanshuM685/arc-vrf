@@ -16,7 +16,7 @@ How Arc VRF is built and why. For running it, see [DEPLOYMENT.md](DEPLOYMENT.md)
 | `BatchArcVRFCoordinator` | `contracts/src/BatchArcVRFCoordinator.sol` | Fulfils several requests in one transaction. Deployed; the node does not use it yet. |
 | VRF node | `node/src/` | Watches for requests, generates proofs, submits answers. The only off-chain component that must be running. |
 | SDK | `packages/sdk/` | Generated ABIs, chain definitions, deployment addresses and fee formulas, shared by the node and the web app. |
-| Dashboard | `apps/web/` | Next.js app. Reads the chain directly from the browser; it has no database and holds no keys. |
+| Dashboard | `apps/web/` | Next.js app. Browsers read the chain through its `/api/rpc` proxy; it has no database and holds no keys. Also serves the public explorer on `explorer.<domain>`. |
 
 ## Request lifecycle
 
@@ -59,7 +59,7 @@ Fulfilment needs the hash of the request's block. The coordinator looks in three
 
 ## The node
 
-The node (`node/src/oracle.ts`) is a single loop:
+The node (`node/src/oracle.ts`) runs three parts at once: a WebSocket listener, a safety scan, and a fulfilment loop.
 
 - **Push.** A WebSocket `eth_subscribe` to `RandomWordsRequested` for its key hash (the chain's WebSocket URLs). Each event joins the pending set and wakes the loop at once. A dropped socket is resubscribed with backoff on the next URL and never stops the node.
 - **Safety scan.** Every `POLL_MS` (30 s; 500 ms in the e2e test), read `RandomWordsRequested` logs for its key hash in ranges of up to 10,000 blocks from the last scanned block, so nothing the socket missed is lost. On startup it begins at the deployment block (or `START_BLOCK`). While a request waits on confirmations or a retry, the loop wakes every second instead.
@@ -69,8 +69,8 @@ The node (`node/src/oracle.ts`) is a single loop:
 - **Retry.** A failed answer (RPC error, subscription underfunded, gas price above the lane's cap) is retried with exponential backoff from 1 s to 60 s, without limit. After the fifth failure it sends an alert.
 - **Watchdog.** A separate timer raises an alert if no scan has succeeded for 60 s (or three `POLL_MS`, if longer). This matters because a stalled RPC can hang calls instead of failing them. A recovery alert follows when polling resumes.
 - **Balance check.** Every 10 minutes, alerts when the transaction key's balance drops below `MIN_BALANCE_USDC`.
-- **Supervisor.** `node/src/start.ts` validates the configuration up front (bad keys fail immediately), then restarts the loop 5 s after any crash, alerting each time.
-- **Health.** `GET 127.0.0.1:8080` returns JSON: `node` (`ok` or `stale`, stale after three `POLL_MS` without a scan, at least 30 s), last poll time, chain head, pending count, last fulfilment, gas balance, last error, and `websocket` (`subscribed` once `eth_subscribe` is acknowledged, `down` while resubscribing). It answers 503 when stale. Docker's healthcheck uses it.
+- **Supervisor.** `node/src/start.ts` validates the configuration up front (bad keys fail immediately), then restarts the node 5 s after any crash. Each crash sends a `node-restart` alert, subject to the 30-minute cooldown below.
+- **Health.** `GET 127.0.0.1:8080` (when `HEALTH_PORT` is set; Compose sets it) returns JSON: `node` (`ok` or `stale`, stale after three `POLL_MS` without a scan, at least 30 s), last poll time, chain head, pending count, last fulfilment, gas balance, last error, and `websocket` (`subscribed` once `eth_subscribe` is acknowledged, `down` while resubscribing). It answers 503 when stale. Docker's healthcheck uses it. If the port is already in use, the endpoint is disabled and the log says so; the node keeps running.
 - **RPC.** Arc's public RPCs, hard-coded in `packages/sdk/src/chains.ts` (publicnode, Blockdaemon, Circle (`rpc.testnet.arc.io`), QuickNode, dRPC). Each call goes to the first and fails over to the next on any error, including rate limits. The dashboard reaches them through its own server-side `/api/rpc` proxy, which also fails over, rests an RPC that errors for 30 s, and answers logs from an in-memory index so visitors don't multiply the load.
 - **Alerts** go to a Discord or Slack webhook (`node/src/alert.ts`). Each alert kind is sent at most once every 30 minutes, so a long outage produces one message.
 
@@ -78,7 +78,7 @@ Exactly one node may run per proving key. Two would race to answer the same requ
 
 ## The dashboard
 
-`apps/web` is a Next.js app built in standalone mode. All chain reads happen in the browser through wagmi and viem: subscription state, request history (from event logs, starting at the deployment block), the request trace, fee quotes. Writes go through the user's wallet (RainbowKit). The server only serves pages and `/api/health`, so it needs no secrets and scales horizontally.
+`apps/web` is a Next.js app built in standalone mode. Decoding happens in the browser through wagmi and viem: subscription state, request history (from event logs, starting at the deployment block), the request trace, fee quotes. Those reads go to the server's `/api/rpc/<chainId>` proxy, not straight to the RPCs. The proxy forwards to the public RPCs with failover, caches short-lived reads, and answers the deployment's logs from an in-memory index. The index is saved under `INDEX_DIR` (a Docker volume in production), so a restart reads only new blocks. Writes go through the user's wallet (RainbowKit). Besides the pages, the server serves `/api/rpc` and `/api/health`. It holds no keys, and the explorer is the same app on the `explorer.<domain>` host.
 
 ## Differences from Chainlink VRF v2.5
 

@@ -185,7 +185,8 @@ echo 'arc-vrf/=lib/arc-vrf/contracts/src/' >> remappings.txt`}</code></pre>
         <p>
           Every request gets its own page at <code>/requests/&lt;requestId&gt;</code>. It shows who asked, what it cost,
           and how the number was made, step by step, with the real values from the chain. Share the link with anyone who
-          wants to check it was fair.
+          wants to check it was fair. You can also open <code>/tx/&lt;transactionHash&gt;</code> for the request that a
+          transaction made or answered.
         </p>
 
         <h2 id="rules">Rules for safe randomness</h2>

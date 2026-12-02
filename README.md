@@ -14,6 +14,7 @@ Arc VRF is a port of Chainlink VRF v2.5. The contracts, proof format and request
 - **Old requests still work.** Block hashes come from `BLOCKHASH`, then Arc's EIP-2935 history contract (~8191 blocks), then a `BlockhashStore`.
 - **Built to run unattended.** Stateless node that never answers a request twice, retries failed answers with backoff, fails over between RPC endpoints, and sends alerts to Discord or Slack.
 - **Dashboard.** Manage subscriptions, price direct-funding requests, and trace any request.
+- **Explorer.** A public, read-only explorer of every request and answer, on `explorer.<your domain>`.
 
 ## Architecture
 
@@ -21,10 +22,10 @@ Arc VRF is a port of Chainlink VRF v2.5. The contracts, proof format and request
                  users / your dApps
                         │ HTTPS (your load balancer, Cloudflare, Caddy…)
              ┌──────────▼──────────┐
-             │ web  × N            │  Next.js dashboard. Stateless, holds no keys. Scale freely.
+             │ web  × N            │  Next.js dashboard and explorer. Holds no keys. Keeps a log index in a volume.
              └─────────────────────┘
              ┌─────────────────────┐
-             │ vrf-node  × 1       │  Watches requests, proves, answers. Holds the keys.
+             │ vrf-node  × 1       │  Watches requests (WebSocket + scan), proves, answers. Holds the keys.
              └──────────┬──────────┘  No public port. Exactly one copy.
                         │ RPC (comma-separated list = automatic failover)
        Arc contracts: ArcVRFCoordinator, ArcVRFWrapper, BlockhashStore
@@ -57,8 +58,9 @@ The full design (components, the two payment paths, how the node stays correct a
 | `contracts/` | Foundry project: coordinator, wrapper, consumer base contracts, `BlockhashStore`, sample games, tests |
 | `node/` | TypeScript VRF node: proof generator (port of Chainlink's Go prover), request listener, deploy and e2e scripts |
 | `packages/sdk/` | ABIs, Arc chain definitions, deployment addresses and fee formulas shared by the node and the web app |
-| `apps/web/` | Next.js dashboard and the developer docs (`/docs`) |
+| `apps/web/` | Next.js dashboard, the developer docs (`/docs`), and the public explorer (`app/(explorer)`, served on `explorer.<domain>`) |
 | `docs/` | Deployment and architecture guides |
+| `deploy/` | Host nginx config for the explorer subdomain |
 | `Dockerfile`, `docker-compose.yml`, `Makefile` | Production stack: one image, two services, everyday commands |
 
 ## Arc testnet deployment

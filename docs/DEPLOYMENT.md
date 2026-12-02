@@ -41,10 +41,11 @@ Creates `.env` with three fresh keys and prints the deployer and node addresses.
 | `COORDINATOR` | no | from deployment file | Override the coordinator address. |
 | `START_BLOCK` | no | deployment block | Block the node starts scanning from. |
 | `POLL_MS` | no | `30000` | Safety scan interval, in ms. Requests normally arrive instantly over WebSocket; the scan catches anything the socket missed. Each scan is one eth_blockNumber + one eth_getLogs on the public RPCs. |
+| `HEALTH_PORT` | no | off (Compose sets `8080`) | Port for the node's health endpoint, bound to `127.0.0.1` (`make health` reads it). If the port is in use, the endpoint is disabled, the log says so, and the node keeps running. |
 | `PREMIUM_PCT` | no | `50` | Subscription fee on top of gas, %. Used by step 4. |
 | `WRAPPER_PREMIUM_PCT` | no | `60` | Direct-funding fee on top of gas, %. Used by step 4. |
 | `FLAT_FEE_PPM` | no | `0` | Flat fee per request, millionths of a USDC. Used by step 4. |
-| `MAX_GAS_PRICE_GWEI` | no | `500` | Highest gas price the node answers at. Used by step 4. |
+| `MAX_GAS_PRICE_GWEI` | no | `500` | Gas price cap for answers, set on-chain as the coordinator's gas lane. Above it, the coordinator refuses the answer (`GasPriceExceeded`). Used by step 4 only; the node itself doesn't read it. |
 | `WRAPPER_FUNDING_USDC` | no | `1` | Starting balance of the wrapper's subscription. Used by step 4. |
 
 `NEXT_PUBLIC_*` values are built into the website: run `make up` again after changing them.
@@ -79,7 +80,7 @@ Expected:
 {"node":"ok","lastPollAt":"…","head":"…","pending":0,"lastFulfilAt":null,"balanceUsdc":"1","lastError":null,"websocket":"subscribed"}
 ```
 
-`make health` is the node check: `"node":"ok"` means it is watching the chain. `lastPollAt` moves on every successful safety scan (and the faster scans while a request is waiting), so it can be up to ~30 s old (`POLL_MS`); the node is reported `stale` after 90 s (three missed scans). Run it again after a minute; if `lastPollAt` hasn't moved, check `make logs`. The dashboard's “Live” badge next to **Network** on `/dashboard` only shows that your browser reaches a public RPC, not that the node works.
+`make health` is the node check: `"node":"ok"` means it is watching the chain. `lastPollAt` moves on every successful safety scan (and the faster scans while a request is waiting), so it can be up to `POLL_MS` old (~30 s by default). The node is reported `stale` after three `POLL_MS` without a scan (90 s at the default, never less than 30 s). Run it again after a minute; if `lastPollAt` hasn't moved, check `make logs`. The dashboard's “Live” badge next to **Network** on `/dashboard` only shows that your browser reaches a public RPC, not that the node works.
 
 The website is on port `WEB_PORT` (default 3000). To test a real request end to end, create a subscription, add your consumer contract, and request randomness: `lastFulfilAt` in `make health` updates and the answer arrives within a few seconds. Both services restart automatically after a crash or reboot.
 
@@ -94,7 +95,7 @@ Or any load balancer, nginx or Cloudflare Tunnel in front of port `WEB_PORT`. Po
 
 ### Explorer subdomain
 
-The same web container also serves a public request explorer on `explorer.<your domain>`: `/` is the request lookup, `/request/<id>` a request, `/tx/<hash>` the request a transaction made or answered. Any other transaction links to the normal Arc explorer. Dashboard pages on that host redirect to the main domain. No new container or setting: the app reads the `Host` header, so the proxy must pass it through.
+The same web container also serves a public explorer on `explorer.<your domain>`. `/` shows network stats, a 14-day request chart, the latest requests and answers, and a search box. `/request/<id>` shows a request. `/tx/<hash>` opens the request a transaction made or answered. Any other transaction links to the normal Arc explorer. Dashboard pages on that host (`/dashboard`, `/subscriptions`, `/direct-funding`, `/docs`) redirect to the main domain. No new container or setting: the app reads the `Host` header, so the proxy must pass it through.
 
 With host nginx and Let's Encrypt, point the subdomain's DNS at the server, then use [`deploy/nginx/explorer.arcvrf.007575.xyz.conf`](../deploy/nginx/explorer.arcvrf.007575.xyz.conf). Edit `server_name` and the port (`WEB_PORT`) for another domain.
 
@@ -137,10 +138,10 @@ Set `ALERT_WEBHOOK_URL` to a Discord or Slack incoming webhook. The node sends a
 | Alert | Trigger |
 |---|---|
 | Low gas balance | Node balance below `MIN_BALANCE_USDC` |
-| RPC outage | No successful poll for 60 s |
+| RPC outage | No successful poll for `max(60 s, 3 × POLL_MS)` (90 s at the default) |
 | RPC recovered | Polling works again after an outage |
-| Request failing | A request still fails after 5 attempts (it keeps retrying) |
-| Node restart | The node loop crashed and is restarting |
+| Request failing | A request still fails after 5 attempts (it keeps retrying). The alert clears once the request is answered. |
+| Node restart | The node crashed and is restarting |
 
 Each kind is sent at most once every 30 minutes, so a long outage produces one message, not hundreds.
 
@@ -162,7 +163,7 @@ Pending requests survive restarts: the node re-reads them from the chain and ans
 
 ### Scaling
 
-- **Website:** stateless. Run more copies on other servers behind your load balancer, or on one host remove the fixed `ports` mapping and use `docker compose up -d --scale web=3` behind a proxy.
+- **Website:** holds no keys, but each copy keeps its own log index in a volume (`web-data`). Run more copies on other servers behind your load balancer, each with its own volume. Don't use `--scale web=N` on one host: all copies would share the one `web-data` volume.
 - **Node:** never run more than one per proving key. Two nodes race to answer the same requests and waste gas on reverted transactions. If throughput ever becomes a limit, the next step is batch fulfilment through `BatchArcVRFCoordinator` (deployed, not yet used by the node).
 
 ### RPC (public, hard-coded)
@@ -193,7 +194,8 @@ On testnet, redeploying with a fresh `.env` is simpler.
 | Node logs `keyHash … is not registered` and keeps restarting | The deployment used a different proving key, or `COORDINATOR` points elsewhere. Redeploy, or register the key. |
 | Dashboard request history never loads; `Every dashboard RPC refused 10,000-block eth_getLogs` | publicnode and Blockdaemon are both down or limited, and the rest only serve small ranges. It retries every minute; if it lasts, put another wide-range RPC near the top of the list in `packages/sdk/src/chains.ts` and `make update`. |
 | `make health` shows `"node":"stale"` | No RPC in the list answered for three scans. Check `make logs` for the error; `curl` the first URLs from the server to see which are down. |
-| Requests stay "Waiting for proof" | Check the node log for `fulfil … failed`. Common causes: the subscription balance is too low (fund it; the node retries automatically), the node is out of gas (top up), or Arc's gas price is above `MAX_GAS_PRICE_GWEI`. |
+| Node logs `health endpoint disabled: listen EADDRINUSE` | `HEALTH_PORT` is already used on the host. Change it in `.env` and run `make up`. The node itself keeps answering requests. |
+| Requests stay "Waiting for proof" | Check the node log for `fulfil … failed`. Common causes: the subscription balance is too low (fund it; the node retries automatically), the node is out of gas (top up), or Arc's gas price is above the gas lane cap set at deploy (`MAX_GAS_PRICE_GWEI`; the coordinator reverts with `GasPriceExceeded`). |
 | Dashboard says "Arc VRF isn't deployed on … yet" | The image was built before the deployment file existed. Commit it and run `make update`. |
 | Dashboard can't connect mobile wallets | Set `NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID` and run `make up`. |
 

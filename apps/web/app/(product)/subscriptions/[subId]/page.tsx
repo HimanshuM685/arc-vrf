@@ -4,16 +4,16 @@ import Link from 'next/link'
 import { useParams, useRouter } from 'next/navigation'
 import { useState } from 'react'
 import { BaseError, ContractFunctionRevertedError, isAddress, parseEther, type Address } from 'viem'
-import { useAccount, useChains, useReadContracts } from 'wagmi'
+import { useAccount, useReadContracts } from 'wagmi'
 import { Addr, Badge, Button, Fields, Input, NotDeployed, PageHead, Panel, TxNote, table } from '@/components/ui'
 import { ev } from '@/lib/events'
 import { short, usdc } from '@/lib/format'
-import { systemSub, useDeployment, useLogs, useTx } from '@/lib/hooks'
+import { useChain, systemSub, useDeployment, useLogs, useTx } from '@/lib/hooks'
 
 export default function SubscriptionPage() {
   const params = useParams<{ subId: string }>()
   const { chainId, deployment: d } = useDeployment()
-  const chain = useChains().find((c) => c.id === chainId)
+  const chain = useChain()
   const explorer = chain?.blockExplorers?.default.url
   const { address } = useAccount()
   let subId: bigint | undefined

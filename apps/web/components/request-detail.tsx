@@ -2,20 +2,23 @@
 import { arcVRFCoordinatorAbi } from '@arc-vrf/sdk'
 import { useQuery } from '@tanstack/react-query'
 import { concatHex, decodeFunctionData, encodePacked, keccak256, numberToHex, type Hex } from 'viem'
-import { useChains, usePublicClient } from 'wagmi'
-import { Addr, Badge, Fields, NotDeployed, PageHead, Panel } from '@/components/ui'
+import Link from 'next/link'
+import { usePublicClient } from 'wagmi'
+import { useOnExplorer } from '@/components/explorer/data'
+import { Addr, Badge, Fields, NotDeployed, PageHead, Panel, useCopy } from '@/components/ui'
 import { ev } from '@/lib/events'
 import { explorerTx, hex, short, usdc } from '@/lib/format'
-import { useDeployment, useLogs } from '@/lib/hooks'
+import { useChain, useDeployment, useLogs } from '@/lib/hooks'
 
 const b32 = (x: bigint) => numberToHex(x, { size: 32 })
 
 /** One request: who asked, the answer, and every step of how its number was made. Shared by the dashboard
- * (/requests/<id>) and the explorer (/request/<id>). Transactions link to the Arc explorer: our own /tx
- * view would only send the visitor straight back to this request. */
+ * (/requests/<id>) and the explorer (/request/<id>). Transactions link to the Arc explorer when the chain has
+ * one; otherwise they can be copied. Our own /tx view would only send the visitor straight back to this request. */
 export function RequestDetail({ raw }: { raw: string }) {
-  const { chainId, deployment: d } = useDeployment()
-  const chain = useChains().find((c) => c.id === chainId)
+  const { deployment: d } = useDeployment()
+  const chain = useChain()
+  const onExplorer = useOnExplorer()
   const explorer = chain?.blockExplorers?.default.url
   const client = usePublicClient()
   let requestId: bigint | undefined
@@ -61,16 +64,15 @@ export function RequestDetail({ raw }: { raw: string }) {
       ? Array.from({ length: req.args.numWords! }, (_, i) => BigInt(keccak256(concatHex([b32(randomness), b32(BigInt(i))]))))
       : []
   const gammaOk = proof && randomness !== undefined && BigInt(keccak256(concatHex([b32(3n), b32(proof.gamma[0]), b32(proof.gamma[1])]))) === randomness
-  const txLink = (h: Hex) => explorerTx(explorer, h)
-  const txCell = (h: Hex) => (
-    <span key="t" className="flex flex-wrap items-center gap-x-3">
-      <span className="hex">{short(h)}</span>
-      {txLink(h) && (
-        <a className="text-xs text-muted underline-offset-4 hover:text-ink hover:underline" href={txLink(h)} target="_blank" rel="noreferrer">
-          Arc explorer ↗
-        </a>
-      )}
-    </span>
+
+  // The subscription page lives on the main domain. On the explorer host /subscriptions redirects there, and a
+  // client-side (RSC) navigation can't follow that across origins, so use a plain <a> only there.
+  const subHref = `/subscriptions/${req.args.subId}`
+  const subText = <span className="hex">{short(req.args.subId, 8, 6)}</span>
+  const subLink = onExplorer ? (
+    <a href={subHref} className="text-accent underline-offset-4 hover:underline">{subText}</a>
+  ) : (
+    <Link href={subHref} className="text-accent underline-offset-4 hover:underline">{subText}</Link>
   )
 
   return (
@@ -83,13 +85,11 @@ export function RequestDetail({ raw }: { raw: string }) {
           <Fields
             rows={[
               ['Consumer', <Addr key="s" value={req.args.sender} explorer={explorer} />],
-              // Plain <a>: on the explorer host /subscriptions redirects to the main domain, which a client-side
-              // (RSC) navigation can't follow across origins.
-              ['Subscription', <a key="sub" href={`/subscriptions/${req.args.subId}`} className="hex text-accent underline-offset-4 hover:underline">{short(req.args.subId, 8, 6)}</a>],
+              ['Subscription', subLink],
               ['Words', String(req.args.numWords)],
               ['Callback gas', req.args.callbackGasLimit!.toLocaleString('en')],
               ['Confirmations', String(req.args.minimumRequestConfirmations)],
-              ['Transaction', txCell(req.transactionHash)],
+              ['Transaction', <TxCell key="t" h={req.transactionHash} explorer={explorer} />],
             ]}
           />
         </Panel>
@@ -102,7 +102,7 @@ export function RequestDetail({ raw }: { raw: string }) {
               rows={[
                 ['Block', `${ful.blockNumber.toLocaleString('en')} (${(ful.blockNumber - req.blockNumber).toString()} after request)`],
                 ['Charged', `${usdc(ful.args.payment)} USDC`],
-                ['Transaction', txCell(ful.transactionHash)],
+                ['Transaction', <TxCell key="t" h={ful.transactionHash} explorer={explorer} />],
               ]}
             />
           ) : (
@@ -126,6 +126,26 @@ export function RequestDetail({ raw }: { raw: string }) {
         </ol>
       </Panel>
     </>
+  )
+}
+
+/** Arc explorer link when the chain has one; otherwise a copy button, so the hash is still usable. */
+function TxCell({ h, explorer }: { h: Hex; explorer?: string }) {
+  const url = explorerTx(explorer, h)
+  const [done, copy] = useCopy(h)
+  return (
+    <span className="flex flex-wrap items-center gap-x-3">
+      <span className="hex">{short(h)}</span>
+      {url ? (
+        <a className="text-xs text-muted underline-offset-4 hover:text-ink hover:underline" href={url} target="_blank" rel="noreferrer">
+          Arc explorer ↗
+        </a>
+      ) : (
+        <button type="button" onClick={copy} className="text-xs text-muted underline-offset-4 hover:text-ink hover:underline">
+          {done ? 'Copied' : 'Copy hash'}
+        </button>
+      )}
+    </span>
   )
 }
 

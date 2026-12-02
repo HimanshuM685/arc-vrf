@@ -19,7 +19,7 @@
 }
 /* Dark mode is the exact inversion: indigo page, white ink. Landing page only: the dashboard is always light. */
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]):not(:has([data-app])):not(:has([data-explorer])) {
+  :root:not([data-theme="light"]):not(:has([data-app], [data-explorer])) {
     --paper: #1e1f63;
     --panel: #1e1f63;
     --ink: #ffffff;
@@ -28,7 +28,7 @@
     --code: #17184f;
   }
 }
-:root[data-theme="dark"]:not(:has([data-app])):not(:has([data-explorer])) {
+:root[data-theme="dark"]:not(:has([data-app], [data-explorer])) {
   --paper: #1e1f63;
   --panel: #1e1f63;
   --ink: #ffffff;

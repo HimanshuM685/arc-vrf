@@ -3,17 +3,17 @@ import { arcVRFCoordinatorAbi, arcVRFWrapperAbi, wrapperPrice, ARC_MIN_MAX_FEE_P
 import Link from 'next/link'
 import { useState } from 'react'
 import { parseGwei, type Address } from 'viem'
-import { useAccount, useBalance, useChains, useGasPrice, useReadContract, useReadContracts } from 'wagmi'
+import { useAccount, useBalance, useGasPrice, useReadContract, useReadContracts } from 'wagmi'
 import { Addr, Badge, Button, Fields, Input, NotDeployed, PageHead, Panel, TxNote, appButtonClass } from '@/components/ui'
 import { ev } from '@/lib/events'
 import { gwei, short, usdc } from '@/lib/format'
-import { useDeployment, useLogs, useTx } from '@/lib/hooks'
+import { useChain, useDeployment, useLogs, useTx } from '@/lib/hooks'
 
 type WrapperCfg = readonly [number, number, number, number, number, `0x${string}`, number]
 
 export default function DirectFundingPage() {
   const { chainId, deployment: d } = useDeployment()
-  const chain = useChains().find((c) => c.id === chainId)
+  const chain = useChain()
   return (
     <>
       <PageHead title="Direct funding">

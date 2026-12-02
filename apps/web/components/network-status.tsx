@@ -2,15 +2,15 @@
 import { arcVRFCoordinatorAbi } from '@arc-vrf/sdk'
 import Link from 'next/link'
 import type { ReactNode } from 'react'
-import { useChains, useReadContracts } from 'wagmi'
-import { useDeployment, useLogs } from '@/lib/hooks'
+import { useReadContracts } from 'wagmi'
+import { useChain, useDeployment, useLogs } from '@/lib/hooks'
 import { ev } from '@/lib/events'
 import { short, usdc } from '@/lib/format'
 import { Addr, Badge, Fields, NotDeployed, Panel, table } from './ui'
 
 export function NetworkStatus() {
   const { chainId, deployment: d } = useDeployment()
-  const chain = useChains().find((c) => c.id === chainId)
+  const chain = useChain()
   const explorer = chain?.blockExplorers?.default.url
   const coord = { address: d?.coordinator, abi: arcVRFCoordinatorAbi } as const
   const reads = useReadContracts({

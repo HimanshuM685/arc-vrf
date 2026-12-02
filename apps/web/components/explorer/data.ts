@@ -1,7 +1,7 @@
 'use client'
 import { useQuery } from '@tanstack/react-query'
 import { usePathname } from 'next/navigation'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import type { Log } from 'viem'
 import { useBlockNumber, usePublicClient } from 'wagmi'
 import { ev } from '@/lib/events'
@@ -52,7 +52,7 @@ export function useNow(everyMs = 5_000) {
 export function logTime(l: Log, pulse?: { number: bigint; timestamp: number; avgSec?: number }): number | undefined {
   const ts = (l as { blockTimestamp?: bigint | null }).blockTimestamp
   if (ts != null) return Number(ts)
-  if (!pulse?.avgSec || l.blockNumber == null) return undefined
+  if (pulse?.avgSec === undefined || l.blockNumber == null) return undefined
   return pulse.timestamp - Number(pulse.number - l.blockNumber) * pulse.avgSec
 }
 
@@ -81,8 +81,14 @@ export function useFrozen<T>(items: T[] | undefined, key: string) {
   }
 }
 
-/** Explorer links: pretty paths on explorer.<domain> (rewritten in next.config.ts), /explorer/... elsewhere. */
+/** True on the explorer app (pages under /explorer, served on explorer.<domain> by next.config.ts rewrites). */
+export function useOnExplorer() {
+  return usePathname().startsWith('/explorer')
+}
+
+/** Explorer links: pretty paths on explorer.<domain> (rewritten in next.config.ts), /explorer/... elsewhere.
+ * Memoized on the base so callers can list it as an effect or callback dependency. */
 export function useExplorerHref() {
-  const base = usePathname().startsWith('/explorer') ? '/explorer' : ''
-  return (path: string) => (base && path === '/' ? base : base + path)
+  const base = useOnExplorer() ? '/explorer' : ''
+  return useCallback((path: string) => (base && path === '/' ? base : base + path), [base])
 }

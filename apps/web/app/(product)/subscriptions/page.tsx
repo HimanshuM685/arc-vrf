@@ -4,14 +4,14 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { keepPreviousData } from '@tanstack/react-query'
 import { ContractFunctionRevertedError, parseEventLogs, type BaseError } from 'viem'
-import { useAccount, useChains, useReadContract, useReadContracts } from 'wagmi'
+import { useAccount, useReadContract, useReadContracts } from 'wagmi'
 import { Badge, Button, NeedsWallet, NotDeployed, PageHead, Panel, TxNote } from '@/components/ui'
 import { short, usdc } from '@/lib/format'
-import { systemSub, useDeployment, useTx } from '@/lib/hooks'
+import { useChain, systemSub, useDeployment, useTx } from '@/lib/hooks'
 
 export default function SubscriptionsPage() {
   const { chainId, deployment: d } = useDeployment()
-  const chain = useChains().find((c) => c.id === chainId)
+  const chain = useChain()
   return (
     <>
       <PageHead title="Subscriptions">

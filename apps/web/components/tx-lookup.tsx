@@ -5,17 +5,17 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useEffect } from 'react'
 import { parseEventLogs, TransactionReceiptNotFoundError, type Hex } from 'viem'
-import { useChains, usePublicClient } from 'wagmi'
+import { usePublicClient } from 'wagmi'
 import { NotDeployed, PageHead, Panel } from '@/components/ui'
 import { explorerTx, short } from '@/lib/format'
-import { useDeployment } from '@/lib/hooks'
+import { useChain, useDeployment } from '@/lib/hooks'
 
 /** /tx/<hash>: finds the VRF request a transaction made or answered and opens it. Anything else is
  * sent to the normal Arc explorer. A 32-byte value with no transaction is tried as a request ID. */
 export function TxLookup({ raw, requestHref }: { raw: string; requestHref: (id: string) => string }) {
   const router = useRouter()
   const { chainId, deployment: d } = useDeployment()
-  const chain = useChains().find((c) => c.id === chainId)
+  const chain = useChain()
   const client = usePublicClient()
   const valid = /^0x[0-9a-fA-F]{64}$/.test(raw)
 

@@ -1,9 +1,9 @@
 'use client'
 import Link from 'next/link'
 import { useMemo, useState, type ReactNode } from 'react'
-import { useChains } from 'wagmi'
 import { Badge, NotDeployed, useCopy } from '@/components/ui'
 import { short, usdc } from '@/lib/format'
+import { useChain } from '@/lib/hooks'
 import { ago, logTime, useChainPulse, useExplorerHref, useFrozen, useNow, useVrfLogs } from './data'
 import { ExplorerSearch } from './search'
 
@@ -15,7 +15,7 @@ export function ExplorerHome() {
   const pulse = useChainPulse()
   const { est } = pulse
   const now = useNow()
-  const chain = useChains().find((c) => c.id === vrf.chainId)
+  const chain = useChain()
   const failed = requested.isError || fulfilled.isError || pulse.isError
 
   const stats = useMemo(() => {
@@ -49,8 +49,6 @@ export function ExplorerHome() {
     return t?.every((x) => x !== undefined) ? (t as number[]) : undefined
   }, [requested.data, est])
 
-  if (!vrf.d) return <NotDeployed chainName={chain?.name} />
-
   return (
     <div className="space-y-8">
       <section className="explorer-hero overflow-hidden rounded-2xl border border-rule px-5 py-8 sm:px-8 sm:py-10">
@@ -69,6 +67,10 @@ export function ExplorerHome() {
         </p>
       )}
 
+      {!vrf.d ? (
+        <NotDeployed chainName={chain?.name} />
+      ) : (
+        <>
       <section aria-label="Network stats" className="grid gap-4 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
         <div className="grid grid-cols-2 gap-3 sm:gap-4">
           <Stat icon={<IconCube />} label="Latest block" value={pulse.blockNumber?.toLocaleString('en')} />
@@ -90,6 +92,8 @@ export function ExplorerHome() {
         <LatestRequests vrf={vrf} pulse={pulse} now={now} />
         <LatestFulfilments vrf={vrf} pulse={pulse} now={now} />
       </div>
+        </>
+      )}
     </div>
   )
 }
@@ -252,7 +256,8 @@ function LatestRequests({ vrf: { chainId, d, requested, fulfilled }, pulse, now 
   return (
     <ListShell title="Latest requests" live={!!requested.data} fresh={fresh} onReveal={reveal}>
       {rows.length === 0 ? (
-        <Empty loading={requested.isLoading}>No requests yet.</Empty>
+        // Unseen items behind the button mean the list isn't empty: don't say "No requests yet."
+        fresh === 0 && <Empty loading={requested.isLoading}>No requests yet.</Empty>
       ) : (
         <ul>
           {rows.map((l) => {
@@ -289,7 +294,8 @@ function LatestFulfilments({ vrf: { chainId, d, fulfilled }, pulse, now }: Share
   return (
     <ListShell title="Latest fulfilments" live={!!fulfilled.data} fresh={fresh} onReveal={reveal}>
       {rows.length === 0 ? (
-        <Empty loading={fulfilled.isLoading}>No answers yet.</Empty>
+        // Unseen items behind the button mean the list isn't empty: don't say "No answers yet."
+        fresh === 0 && <Empty loading={fulfilled.isLoading}>No answers yet.</Empty>
       ) : (
         <ul>
           {rows.map((l) => (

@@ -3,11 +3,17 @@ import { getDeployment, isRateLimited, retryRateLimited, ARC_MIN_MAX_FEE_PER_GAS
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import type { Abi, AbiEvent, Address, Hex, Log, PublicClient } from 'viem'
-import { useAccount, useChainId, usePublicClient, useWriteContract } from 'wagmi'
+import { useAccount, useChainId, useChains, usePublicClient, useWriteContract } from 'wagmi'
 
 export function useDeployment() {
   const chainId = useChainId()
   return { chainId, deployment: getDeployment(chainId) }
+}
+
+/** The wagmi chain for the active chain ID, or undefined when wagmi doesn't know it. */
+export function useChain() {
+  const chainId = useChainId()
+  return useChains().find((c) => c.id === chainId)
 }
 
 /** The subscription the deploy script creates and funds from the deployer wallet: the wrapper's

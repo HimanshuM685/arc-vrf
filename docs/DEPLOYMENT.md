@@ -39,9 +39,9 @@ Creates `.env` with three fresh keys and prints the deployer and node addresses.
 | `WEB_BIND` | no | all interfaces | Address the website port listens on (IPv4 and IPv6 when empty). Set `127.0.0.1` behind a reverse proxy on the same host (step 6). |
 | `NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID` | no | empty | Enables WalletConnect / mobile wallets ([cloud.reown.com](https://cloud.reown.com)). |
 | `COORDINATOR` | no | from deployment file | Override the coordinator address. |
-| `START_BLOCK` | no | deployment block | Block the node starts scanning from. |
+| `START_BLOCK` | no | last 8,000 blocks | Block the node starts scanning from. Older requests can't be answered: the coordinator only sees ~8,191 blocks of hash history. |
 | `POLL_MS` | no | `30000` | Safety scan interval, in ms. Requests normally arrive instantly over WebSocket; the scan catches anything the socket missed. Each scan is one eth_blockNumber + one eth_getLogs on the public RPCs. |
-| `HEALTH_PORT` | no | off (Compose sets `8080`) | Port for the node's health endpoint, bound to `127.0.0.1` (`make health` reads it). If the port is in use, the endpoint is disabled, the log says so, and the node keeps running. |
+| `HEALTH_PORT` | no | off | Port for the node's health endpoint, bound to `127.0.0.1`. Set it when running the node without Docker. In Docker, Compose hard-codes `8080` and ignores this value, and `make health` reads that port. If the port is in use, the endpoint is disabled, the log says so, and the node keeps running. |
 | `PREMIUM_PCT` | no | `50` | Subscription fee on top of gas, %. Used by step 4. |
 | `WRAPPER_PREMIUM_PCT` | no | `60` | Direct-funding fee on top of gas, %. Used by step 4. |
 | `FLAT_FEE_PPM` | no | `0` | Flat fee per request, millionths of a USDC. Used by step 4. |
@@ -194,7 +194,7 @@ On testnet, redeploying with a fresh `.env` is simpler.
 | Node logs `keyHash … is not registered` and keeps restarting | The deployment used a different proving key, or `COORDINATOR` points elsewhere. Redeploy, or register the key. |
 | Dashboard request history never loads; `Every dashboard RPC refused 10,000-block eth_getLogs` | publicnode and Blockdaemon are both down or limited, and the rest only serve small ranges. It retries every minute; if it lasts, put another wide-range RPC near the top of the list in `packages/sdk/src/chains.ts` and `make update`. |
 | `make health` shows `"node":"stale"` | No RPC in the list answered for three scans. Check `make logs` for the error; `curl` the first URLs from the server to see which are down. |
-| Node logs `health endpoint disabled: listen EADDRINUSE` | `HEALTH_PORT` is already used on the host. Change it in `.env` and run `make up`. The node itself keeps answering requests. |
+| Node logs `health endpoint disabled: listen EADDRINUSE` | `HEALTH_PORT` is already in use on the host (running the node without Docker). Set a free port in `.env` and restart the node. The node itself keeps answering requests. |
 | Requests stay "Waiting for proof" | Check the node log for `fulfil … failed`. Common causes: the subscription balance is too low (fund it; the node retries automatically), the node is out of gas (top up), or Arc's gas price is above the gas lane cap set at deploy (`MAX_GAS_PRICE_GWEI`; the coordinator reverts with `GasPriceExceeded`). |
 | Dashboard says "Arc VRF isn't deployed on … yet" | The image was built before the deployment file existed. Commit it and run `make update`. |
 | Dashboard can't connect mobile wallets | Set `NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID` and run `make up`. |

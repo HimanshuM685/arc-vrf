@@ -4,7 +4,6 @@ import { useQuery } from '@tanstack/react-query'
 import { concatHex, decodeFunctionData, encodePacked, keccak256, numberToHex, type Hex } from 'viem'
 import Link from 'next/link'
 import { usePublicClient } from 'wagmi'
-import { useOnExplorer } from '@/components/explorer/data'
 import { Addr, Badge, Fields, NotDeployed, PageHead, Panel, useCopy } from '@/components/ui'
 import { ev } from '@/lib/events'
 import { explorerTx, hex, short, usdc } from '@/lib/format'
@@ -15,10 +14,9 @@ const b32 = (x: bigint) => numberToHex(x, { size: 32 })
 /** One request: who asked, the answer, and every step of how its number was made. Shared by the dashboard
  * (/requests/<id>) and the explorer (/request/<id>). Transactions link to the Arc explorer when the chain has
  * one; otherwise they can be copied. Our own /tx view would only send the visitor straight back to this request. */
-export function RequestDetail({ raw }: { raw: string }) {
+export function RequestDetail({ raw, onExplorer = false }: { raw: string; onExplorer?: boolean }) {
   const { deployment: d } = useDeployment()
   const chain = useChain()
-  const onExplorer = useOnExplorer()
   const explorer = chain?.blockExplorers?.default.url
   const client = usePublicClient()
   let requestId: bigint | undefined

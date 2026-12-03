@@ -1,6 +1,8 @@
 # Arc VRF: everyday commands. Run `make help` for the list.
 SHELL := /bin/bash
 export PATH := $(HOME)/.foundry/bin:$(PATH)
+# The standalone `docker-compose` binary when installed, else the Compose v2 plugin (`docker compose`).
+COMPOSE := $(shell command -v docker-compose >/dev/null 2>&1 && echo docker-compose || echo 'docker compose')
 
 .PHONY: help install keys deploy-contracts up down logs health update test
 
@@ -20,17 +22,17 @@ deploy-contracts: ## Deploy contracts to Arc Testnet (or RPC_URL if set) using .
 	set -a && . ./.env && set +a && pnpm --filter @arc-vrf/node deploy-contracts
 
 up: ## Build and start web + vrf-node
-	docker compose up -d --build
+	$(COMPOSE) up -d --build
 
 down: ## Stop everything
-	docker compose down
+	$(COMPOSE) down
 
 logs: ## Follow logs from both services
-	docker compose logs -f --tail=100
+	$(COMPOSE) logs -f --tail=100
 
 health: ## Show web and node health
-	@docker compose exec -T web node -e "fetch('http://127.0.0.1:3000/api/health').then(r=>r.text()).then(console.log)"
-	@docker compose exec -T vrf-node node -e "fetch('http://127.0.0.1:8080').then(r=>r.text()).then(console.log)"
+	@$(COMPOSE) exec -T web node -e "fetch('http://127.0.0.1:3000/api/health').then(r=>r.text()).then(console.log)"
+	@$(COMPOSE) exec -T vrf-node node -e "fetch('http://127.0.0.1:8080').then(r=>r.text()).then(console.log)"
 
 update: ## Pull the latest code and redeploy
 	git pull --ff-only && $(MAKE) up

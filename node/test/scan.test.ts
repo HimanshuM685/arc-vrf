@@ -2,7 +2,7 @@ import { RpcRequestError } from 'viem'
 import { describe, expect, it } from 'vitest'
 import { blockRangeLimit, errMsg } from '../src/chain.ts'
 import { HttpRequestError, ContractFunctionRevertedError, BaseError } from 'viem'
-import { SCAN_LAG, isOld, isRpcTrouble, napper, readNearHead } from '../src/oracle.ts'
+import { SCAN_LAG, isBlockhashGone, isOld, isRpcTrouble, napper, readNearHead } from '../src/oracle.ts'
 
 describe('errMsg', () => {
   it('keeps the provider message on one line and masks the URL', () => {
@@ -100,5 +100,15 @@ describe('isRpcTrouble', () => {
     expect(isRpcTrouble(new Error('429 Too Many Requests'))).toBe(true)
     expect(isRpcTrouble(new BaseError('wrapped', { cause: new HttpRequestError({ url: 'http://x' }) }))).toBe(true)
     expect(isRpcTrouble(new ContractFunctionRevertedError({ abi: [], functionName: 'fulfillRandomWords', message: 'InsufficientBalance' }))).toBe(false)
+  })
+})
+
+describe('isBlockhashGone', () => {
+  it('matches the coordinator revert for a hash past the history window', () => {
+    const e = new ContractFunctionRevertedError({ abi: [], functionName: 'fulfillRandomWords', message: 'blockhash not found in store' })
+    expect(isBlockhashGone(e)).toBe(true)
+  })
+  it('ignores RPC errors', () => {
+    expect(isBlockhashGone(new HttpRequestError({ url: 'https://rpc.example', status: 503 }))).toBe(false)
   })
 })

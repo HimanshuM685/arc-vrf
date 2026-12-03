@@ -1,9 +1,8 @@
 'use client'
 import { useRouter } from 'next/navigation'
-import { useState } from 'react'
 import { RecentFulfilments } from '@/components/network-status'
 import { Button, Input, PageHead, Panel } from '@/components/ui'
-import { parseLookup } from '@/lib/format'
+import { useLookupForm } from '@/lib/use-lookup'
 
 export default function RequestsPage() {
   return (
@@ -21,38 +20,26 @@ export default function RequestsPage() {
 
 function TraceRequest() {
   const router = useRouter()
-  const [value, setValue] = useState('')
-  const [error, setError] = useState('')
+  const lookup = useLookupForm((r) => router.push(r.kind === 'tx' ? `/tx/${r.hash}` : `/requests/${r.id}`))
   return (
     <Panel title="Trace a request" className="self-start">
-      <form
-        className="flex flex-col gap-4"
-        onSubmit={(e) => {
-          e.preventDefault()
-          const r = parseLookup(value)
-          if ('error' in r) return setError(r.error)
-          router.push(r.kind === 'tx' ? `/tx/${r.hash}` : `/requests/${r.id}`)
-        }}
-      >
+      <form className="flex flex-col gap-4" onSubmit={lookup.onSubmit}>
         <Input
           label="Request ID or transaction hash"
           placeholder="Decimal, 0x hex, or 0x… tx hash"
-          value={value}
-          onChange={(e) => {
-            setValue(e.target.value)
-            setError('')
-          }}
+          value={lookup.value}
+          onChange={(e) => lookup.onChange(e.target.value)}
           hint="The request ID from your contract’s RandomWordsRequested event, or the hash of the transaction that made or answered it."
         />
         <div>
-          <Button type="submit" disabled={!value.trim()}>
+          <Button type="submit" disabled={lookup.empty}>
             Trace
           </Button>
         </div>
       </form>
-      {error && (
+      {lookup.error && (
         <p className="alert mt-3 text-sm" role="alert">
-          {error}
+          {lookup.error}
         </p>
       )}
     </Panel>

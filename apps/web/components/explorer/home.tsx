@@ -4,7 +4,7 @@ import { useMemo, useState, type ReactNode } from 'react'
 import { Badge, NotDeployed, useCopy } from '@/components/ui'
 import { short, usdc } from '@/lib/format'
 import { useChain } from '@/lib/hooks'
-import { ago, logTime, useChainPulse, useExplorerHref, useFrozen, useNow, useVrfLogs } from './data'
+import { ago, logTime, useChainEstimate, useExplorerHref, useFrozen, useLatestBlock, useNow, useVrfLogs, type ChainEstimate } from './data'
 import { ExplorerSearch } from './search'
 
 const DAY = 86_400
@@ -12,11 +12,9 @@ const DAY = 86_400
 export function ExplorerHome() {
   const vrf = useVrfLogs()
   const { requested, fulfilled } = vrf
-  const pulse = useChainPulse()
-  const { est } = pulse
-  const now = useNow()
+  const { est, isError: pulseError } = useChainEstimate()
   const chain = useChain()
-  const failed = requested.isError || fulfilled.isError || pulse.isError
+  const failed = requested.isError || fulfilled.isError || pulseError
 
   const stats = useMemo(() => {
     const req = requested.data
@@ -38,7 +36,7 @@ export function ExplorerHome() {
       total: req.length,
       delivered,
       rate: ful.length ? (delivered / ful.length) * 100 : undefined,
-      medianWait: waits.length ? waits[Math.floor(waits.length / 2)]! : undefined,
+      medianWait: waits.length ? median(waits) : undefined,
       avgFee: ful.length ? fees / BigInt(ful.length) : undefined,
     }
   }, [requested.data, fulfilled.data, est])
@@ -73,7 +71,7 @@ export function ExplorerHome() {
         <>
       <section aria-label="Network stats" className="grid gap-4 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
         <div className="grid grid-cols-2 gap-3 sm:gap-4">
-          <Stat icon={<IconCube />} label="Latest block" value={pulse.blockNumber?.toLocaleString('en')} />
+          <LatestBlockStat fallback={est?.number} />
           <Stat icon={<IconClock />} label="Avg block time" value={est?.avgSec !== undefined ? `${est.avgSec.toFixed(2)}s` : undefined} />
           <Stat icon={<IconDice />} label="Total requests" value={stats?.total.toLocaleString('en')} />
           <Stat
@@ -85,12 +83,12 @@ export function ExplorerHome() {
           <Stat icon={<IconBolt />} label="Median answer time" value={stats?.medianWait !== undefined ? seconds(stats.medianWait) : stats ? '–' : undefined} />
           <Stat icon={<IconCoin />} label="Avg fee per request" value={stats?.avgFee !== undefined ? `${usdc(stats.avgFee, 4)} USDC` : stats ? '–' : undefined} />
         </div>
-        <DailyChart times={times} now={now} />
+        <DailyChart times={times} />
       </section>
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.7fr)]">
-        <LatestRequests vrf={vrf} pulse={pulse} now={now} />
-        <LatestFulfilments vrf={vrf} pulse={pulse} now={now} />
+        <LatestRequests vrf={vrf} est={est} />
+        <LatestFulfilments vrf={vrf} est={est} />
       </div>
         </>
       )}
@@ -99,6 +97,18 @@ export function ExplorerHome() {
 }
 
 const seconds = (s: number) => (s < 60 ? `${s.toFixed(s < 10 ? 1 : 0)}s` : `${Math.round(s / 60)}m`)
+
+/** Middle value; for an even count, the mean of the two middle values. `sorted` must be ascending. */
+function median(sorted: number[]) {
+  const mid = sorted.length >> 1
+  return sorted.length % 2 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2
+}
+
+/** Its own component so the per-block subscription re-renders only this stat. */
+function LatestBlockStat({ fallback }: { fallback?: bigint }) {
+  const block = useLatestBlock(fallback)
+  return <Stat icon={<IconCube />} label="Latest block" value={block?.toLocaleString('en')} />
+}
 
 function Stat({ icon, label, value, note }: { icon: ReactNode; label: string; value?: string; note?: string }) {
   return (
@@ -116,10 +126,11 @@ function Stat({ icon, label, value, note }: { icon: ReactNode; label: string; va
 }
 
 /** Requests per UTC day for the last 14 days, as an area chart with a tooltip per day. */
-function DailyChart({ times, now }: { times?: number[]; now?: number }) {
+function DailyChart({ times }: { times?: number[] }) {
   const [active, setActive] = useState<number>()
-  // Day buckets only change once a day; `now` ticks every few seconds. Before mount (now undefined) the
-  // buckets are a placeholder: the skeleton shows and labels are hidden, so hydration matches.
+  // Day buckets only change once a day, so the clock here ticks once a minute. Before mount (now undefined)
+  // the buckets are a placeholder: the skeleton shows and labels are hidden, so hydration matches.
+  const now = useNow(60_000)
   const today = Math.floor((now ?? 0) / DAY)
   const days = useMemo(() => {
     const counts = Array.from({ length: 14 }, (_, i) => ({ day: today - 13 + i, count: 0 }))
@@ -150,6 +161,8 @@ function DailyChart({ times, now }: { times?: number[]; now?: number }) {
     .join(' ')
   const label = (day: number) => new Date(day * DAY * 1_000).toLocaleDateString('en', { month: 'short', day: 'numeric', timeZone: 'UTC' })
   const total = days.reduce((s, d) => s + d.count, 0)
+  // Screen readers get the per-day counts as a list; the SVG is decorative (hover only, no focus stops).
+  const summary = `Requests per day over the last 14 days: ${total} in total, most on one day ${total ? max : 0}.`
 
   return (
     <div className="flex min-w-0 flex-col rounded-xl border border-rule bg-panel p-5">
@@ -165,8 +178,8 @@ function DailyChart({ times, now }: { times?: number[]; now?: number }) {
         viewBox={`0 0 ${W} ${H}`}
         preserveAspectRatio="none"
         className="mt-3 h-36 w-full flex-1"
-        role="img"
-        aria-label={`Requests per day over the last 14 days, ${total} in total, most on one day ${max === 1 && total === 0 ? 0 : max}.`}
+        aria-hidden="true"
+        focusable="false"
         onMouseLeave={() => setActive(undefined)}
       >
         <defs>
@@ -188,15 +201,17 @@ function DailyChart({ times, now }: { times?: number[]; now?: number }) {
             width={W / (days.length - 1)}
             height={H}
             fill="transparent"
-            tabIndex={0}
-            aria-label={`${label(d.day)}: ${d.count} requests`}
             onMouseEnter={() => setActive(i)}
-            onFocus={() => setActive(i)}
-            onBlur={() => setActive(undefined)}
-            className="outline-none"
           />
         ))}
       </svg>
+      {ready && (
+        <ul className="sr-only" aria-label={summary}>
+          {days.map((d) => (
+            <li key={d.day}>{`${label(d.day)}: ${d.count} requests`}</li>
+          ))}
+        </ul>
+      )}
       <div className="mt-1 flex justify-between text-[0.7rem] text-muted">
         <span>{ready && label(days[0]!.day)}</span>
         <span>{ready && label(days[days.length - 1]!.day)}</span>
@@ -231,7 +246,9 @@ function ListShell({ title, live, fresh, onReveal, children }: { title: string; 
   )
 }
 
-function Empty({ loading, children }: { loading: boolean; children: ReactNode }) {
+function Empty({ loading, error, children }: { loading: boolean; error: boolean; children: ReactNode }) {
+  // A failed query is not an empty list: say so, instead of "No requests yet." under the RPC banner.
+  if (error) return <p role="alert" className="px-4 py-10 text-center text-sm text-fault">Couldn’t reach the Arc RPC. Retrying…</p>
   return loading ? (
     <ul aria-label="Loading">
       {Array.from({ length: 5 }, (_, i) => (
@@ -246,10 +263,11 @@ function Empty({ loading, children }: { loading: boolean; children: ReactNode })
   )
 }
 
-type Shared = { vrf: ReturnType<typeof useVrfLogs>; pulse: ReturnType<typeof useChainPulse>; now?: number }
+type Shared = { vrf: ReturnType<typeof useVrfLogs>; est?: ChainEstimate }
 
-function LatestRequests({ vrf: { chainId, d, requested, fulfilled }, pulse, now }: Shared) {
+function LatestRequests({ vrf: { chainId, d, requested, fulfilled }, est }: Shared) {
   const href = useExplorerHref()
+  const now = useNow()
   const { visible, fresh, reveal } = useFrozen(requested.data, `${chainId}:${d?.coordinator}`)
   const answered = new Map(fulfilled.data?.map((f) => [f.args.requestId, f.args.success]))
   const rows = [...(visible ?? [])].reverse().slice(0, 8)
@@ -257,7 +275,7 @@ function LatestRequests({ vrf: { chainId, d, requested, fulfilled }, pulse, now 
     <ListShell title="Latest requests" live={!!requested.data} fresh={fresh} onReveal={reveal}>
       {rows.length === 0 ? (
         // Unseen items behind the button mean the list isn't empty: don't say "No requests yet."
-        fresh === 0 && <Empty loading={requested.isLoading}>No requests yet.</Empty>
+        fresh === 0 && <Empty loading={requested.isLoading} error={requested.isError}>No requests yet.</Empty>
       ) : (
         <ul>
           {rows.map((l) => {
@@ -270,7 +288,7 @@ function LatestRequests({ vrf: { chainId, d, requested, fulfilled }, pulse, now 
                     <span className="truncate">{short(l.args.requestId, 8, 6)}</span>
                     <span className="sr-only">{ok === undefined ? 'waiting' : ok ? 'delivered' : 'callback reverted'}</span>
                   </Link>
-                  <span className="shrink-0 text-xs text-muted">{ago(logTime(l, pulse.est), now)}</span>
+                  <span className="shrink-0 text-xs text-muted">{ago(logTime(l, est), now)}</span>
                 </div>
                 <dl className="mt-1.5 grid grid-cols-[4.5rem_minmax(0,1fr)] gap-y-0.5 text-xs">
                   <dt className="text-muted">Consumer</dt>
@@ -287,15 +305,16 @@ function LatestRequests({ vrf: { chainId, d, requested, fulfilled }, pulse, now 
   )
 }
 
-function LatestFulfilments({ vrf: { chainId, d, fulfilled }, pulse, now }: Shared) {
+function LatestFulfilments({ vrf: { chainId, d, fulfilled }, est }: Shared) {
   const href = useExplorerHref()
+  const now = useNow()
   const { visible, fresh, reveal } = useFrozen(fulfilled.data, `${chainId}:${d?.coordinator}`)
   const rows = [...(visible ?? [])].reverse().slice(0, 8)
   return (
     <ListShell title="Latest fulfilments" live={!!fulfilled.data} fresh={fresh} onReveal={reveal}>
       {rows.length === 0 ? (
         // Unseen items behind the button mean the list isn't empty: don't say "No answers yet."
-        fresh === 0 && <Empty loading={fulfilled.isLoading}>No answers yet.</Empty>
+        fresh === 0 && <Empty loading={fulfilled.isLoading} error={fulfilled.isError}>No answers yet.</Empty>
       ) : (
         <ul>
           {rows.map((l) => (
@@ -303,7 +322,7 @@ function LatestFulfilments({ vrf: { chainId, d, fulfilled }, pulse, now }: Share
               <div className="min-w-0 space-y-1.5">
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge tone={l.args.success ? 'verified' : 'fault'}>{l.args.success ? 'Delivered' : 'Callback reverted'}</Badge>
-                  <span className="text-xs text-muted">{ago(logTime(l, pulse.est), now)}</span>
+                  <span className="text-xs text-muted">{ago(logTime(l, est), now)}</span>
                 </div>
                 <div className="flex min-w-0 items-center gap-1.5 font-mono text-sm">
                   <svg className="size-3.5 shrink-0 text-muted" viewBox="0 0 16 16" fill="none" aria-hidden="true">

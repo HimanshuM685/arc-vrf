@@ -1,5 +1,5 @@
 # Arc VRF: one image, two roles (see docker-compose.yml).
-#   web       node apps/web/server.js   (default)  Next.js dashboard, stateless, scale freely
+#   web       node apps/web/server.js   (default)  Next.js dashboard; keeps a log index in a volume, one copy per host
 #   vrf-node  node vrf-node.mjs                    the VRF oracle, run exactly one
 FROM node:22-slim AS build
 WORKDIR /repo

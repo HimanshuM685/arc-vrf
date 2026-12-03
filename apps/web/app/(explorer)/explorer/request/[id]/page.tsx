@@ -8,7 +8,7 @@ export default function ExplorerRequestPage() {
   return (
     <>
       <ExplorerSearch compact />
-      <RequestDetail raw={id} />
+      <RequestDetail raw={id} onExplorer />
     </>
   )
 }

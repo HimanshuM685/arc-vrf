@@ -54,11 +54,8 @@ async function startOnce(
     coordinator,
     provingKey: keys.provingKey,
     txAccount: keys.txAccount,
-    startBlock: process.env.START_BLOCK
-      ? BigInt(process.env.START_BLOCK)
-      : deployment
-        ? BigInt(deployment.deployBlock)
-        : undefined,
+    // Unset: the last ANSWERABLE_BLOCKS (see oracle.ts). Older requests can't be answered anyway.
+    startBlock: process.env.START_BLOCK ? BigInt(process.env.START_BLOCK) : undefined,
     pollMs: keys.pollMs,
     // Old ranges straight to the full-history RPCs; an RPC_URL override (anvil, private RPC) is used as is.
     ...(process.env.RPC_URL || chainId !== arcTestnet.id

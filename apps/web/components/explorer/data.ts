@@ -16,11 +16,11 @@ export function useVrfLogs() {
   return { chainId, d, requested, fulfilled }
 }
 
-/** Latest block (live) and the average block time over the last 1,000 blocks (fewer on a young chain).
- * `est` is react-query data, so it keeps its identity between refetches: safe as a memo dependency. */
-export function useChainPulse() {
+/** Average block time over the last 1,000 blocks (fewer on a young chain), refreshed every minute. No
+ * block subscription here, so the page doesn't re-render on every block. `est` is react-query data, so it
+ * keeps its identity between refetches: safe as a memo dependency. */
+export function useChainEstimate() {
   const client = usePublicClient()
-  const { data: blockNumber } = useBlockNumber({ watch: true })
   const blocks = useQuery({
     queryKey: ['explorer-blocks', client?.chain.id],
     enabled: !!client,
@@ -33,8 +33,17 @@ export function useChainPulse() {
       return { number: latest.number, timestamp: Number(latest.timestamp), avgSec }
     },
   })
-  return { blockNumber: blockNumber ?? blocks.data?.number, est: blocks.data, isError: blocks.isError }
+  return { est: blocks.data, isError: blocks.isError }
 }
+
+/** Latest block number, live. Only the component that shows it subscribes. `fallback` covers the first
+ * moments before the subscription answers. */
+export function useLatestBlock(fallback?: bigint) {
+  const { data } = useBlockNumber({ watch: true })
+  return data ?? fallback
+}
+
+export type ChainEstimate = NonNullable<ReturnType<typeof useChainEstimate>['est']>
 
 /** Seconds since the epoch, ticking, for "12 s ago" labels. Undefined until mounted, so the server render
  * and hydration agree. */

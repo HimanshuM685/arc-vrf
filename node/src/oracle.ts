@@ -92,7 +92,9 @@ export async function runOracle(o: OracleOptions) {
   const RANGE_RETRY_MS = 10 * 60_000
   // No history clamp: old ranges the first RPCs pruned ("pruned history unavailable") fail over to
   // Circle and QuickNode, which keep full history.
-  let from = o.startBlock ?? (await publicClient.getBlockNumber())
+  // Default: only blocks a request can still be answered from. Starting at the deployment block made a
+  // restart crawl months of history before reaching head, and requests made meanwhile aged past that.
+  let from: bigint = o.startBlock ?? (await publicClient.getBlockNumber().then((h) => (h > ANSWERABLE_BLOCKS ? h - ANSWERABLE_BLOCKS : 0n)))
   // Old ranges skip the pruned RPCs: each would answer "pruned history unavailable" before failing over.
   const archive = o.archiveRpcUrl ? createPublicClient({ chain, transport: rpcTransport(o.archiveRpcUrl) }) : undefined
   const pending = new Map<bigint, Pending>()
@@ -311,6 +313,15 @@ export async function runOracle(o: OracleOptions) {
               await fulfil(r)
             } catch (e) {
               if (isRpcTrouble(e)) throw e
+              if (isBlockhashGone(e)) {
+                // Retrying can't help: the request block's hash is gone for good. Say so once and drop it.
+                forget(r.requestId)
+                answered.add(r.requestId)
+                const msg = `request ${r.requestId} can no longer be answered: its block ${r.blockNumber} is past Arc's ~8191-block hash history and not in the BlockhashStore. The consumer must request again.`
+                log(msg)
+                void alert(`dead-${r.requestId}`, msg)
+                continue
+              }
               r.attempts++
               r.nextTryAt = Date.now() + backoffMs(r.attempts)
               const msg = errMsg(e)
@@ -424,6 +435,12 @@ export const napper = () => {
 /** The RPC itself is in trouble (down, timing out, rate limiting), not this request: back off, don't count it. */
 export const isRpcTrouble = (e: unknown) =>
   isRateLimited(e) || (e instanceof BaseError && !!e.walk((x) => x instanceof HttpRequestError || x instanceof TimeoutError))
+
+/** Blocks back a request stays answerable without the BlockhashStore: just under EIP-2935's 8191-block history. */
+export const ANSWERABLE_BLOCKS = 8_000n
+
+/** The coordinator can't find the request block's hash (past the history window, never stored): permanent. */
+export const isBlockhashGone = (e: unknown) => /blockhash not found in store|BlockhashNotInStore/.test(errMsg(e))
 
 /** True when a chunk ending at `to` is older than the main RPCs keep logs (`history` blocks below head). */
 export const isOld = (to: bigint, head: bigint, history: bigint | undefined) => history !== undefined && to < head - history
